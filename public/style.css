@@ -543,3 +543,18 @@ body.public{background:var(--bg)}
 .qc-list li a{display:grid;grid-template-columns:112px 120px 150px minmax(0,1fr) 16px;gap:10px;align-items:center;padding:8px 4px;border-bottom:1px solid var(--line2)}
 .qc-list li a:hover{background:var(--bg)}.qc-when{font-size:12.5px;color:var(--muted)}.qc-brand{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.qc-text{font-size:13px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:900px){.qc-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.qc-list li a{grid-template-columns:100px minmax(0,1fr) 16px}.qc-when,.qc-brand{display:none}}
+
+/* ---------- Onglet Contrôle ---------- */
+.row-gap{display:flex;align-items:center;gap:12px}.txt-rouge{color:var(--rouge)}
+.badge.violet{background:var(--violet-bg);color:var(--violet)}
+.ctrl-opts{display:flex;justify-content:flex-end;gap:10px;margin-bottom:10px}
+.seg{display:flex;background:var(--gris-bg);border-radius:8px;padding:2px}.seg a{padding:4px 10px;border-radius:6px;font-size:12.5px;color:var(--muted)}.seg a.on{background:var(--card);color:var(--ink);box-shadow:var(--shadow);font-weight:600}
+.ctrl-tabs{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:4px}
+.ctrl-tabs a{padding:6px 12px;border-radius:8px;font-size:13px;color:var(--ink2);border:1px solid var(--line)}.ctrl-tabs a b{margin-left:4px;color:var(--muted)}
+.ctrl-tabs a.on{background:var(--accent);border-color:var(--accent);color:#fff}.ctrl-tabs a.on b{color:#e0e7ff}
+.ctrl-list{list-style:none;margin:0;padding:0}
+.ctrl-row a{display:flex;gap:12px;align-items:flex-start;padding:12px 6px;border-bottom:1px solid var(--line2);border-left:3px solid transparent}
+.ctrl-row.lvl-urgent a{border-left-color:var(--rouge)}.ctrl-row.lvl-haute a{border-left-color:#f59e0b}
+.ctrl-row a:hover{background:var(--bg)}
+.ctrl-main{flex:1;min-width:0}.ctrl-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
+.ctrl-text{font-size:13.5px;color:var(--ink)}.ctrl-fix{display:flex;gap:6px;align-items:flex-start;margin-top:4px;font-size:13px;color:var(--vert)}

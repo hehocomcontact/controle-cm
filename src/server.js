@@ -13,7 +13,7 @@ import { mediaBody, studioListPage, studioPage, seasonsPage, commentsPage, comme
 import { generateEditorial, regenerateItem, reviewFeed } from './editorial.js';
 import { generateStrategy, generateReport, periodStats } from './strategy.js';
 import { CRITERIA } from './criteria.js';
-import { qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel } from './views2.js';
+import { controlPage, qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel } from './views2.js';
 import { FAL_KEY, FAL_MODELS, MEDIA_DIR, planRetouch, falEdit, verifyRetouch } from './retouch.js';
 import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetchPublished } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
@@ -57,7 +57,7 @@ const auth = (req, res, next) => {
           SUM(p.unread_notes > 0) feedback
           FROM posts p ${LATEST} WHERE p.blog_id IN (${ph}) AND p.publication_date >= ? AND p.publication_date < ?`).get(...ids, yesterday(), soon);
       }
-      try { req.user.badges = { ...(req.user.badges || {}), alerts: computeAlerts(req.user).filter((a) => a.level === 'haute').length || null,
+      try { req.user.badges = { ...(req.user.badges || {}), controle: controlIssues(req.user).items.filter((i) => i.level === 'urgent').length || null, alerts: computeAlerts(req.user).filter((a) => a.level === 'haute').length || null,
         comments: ids.length ? db.prepare(`SELECT COUNT(*) n FROM comments WHERE status = 'nouveau' AND priorite = 'haute' AND blog_id IN (${ids.map(() => '?').join(',')})`).get(...ids).n || null : null }; } catch (e) { /* alertes indisponibles */ }
       req.user.jobs = recentJobs({ blogIds: ids, kinds: ['sync', 'analyze_batch'] }).filter((j) => j.status === 'running');
     } catch (e) { console.error('badges', e.message); }
@@ -194,6 +194,49 @@ function qualityControl(user, rows, scope) {
   items.sort((a, b) => a.p.publication_date.localeCompare(b.p.publication_date) || order[a.kind] - order[b.kind]);
   return { all, hasMine: mine.length > 0, n, items, total: list.length };
 }
+
+// Onglet Contrôle : tous les points à reprendre (images, textes, fautes, retours client), triés par priorité.
+const CTRL_CAT = { T1: 'faute', V5: 'faute', V1: 'image', V2: 'image', V3: 'image', V4: 'image', C1: 'image', C2: 'image', C3: 'image', C4: 'image', E1: 'image', O2: 'image',
+  E2: 'texte', E3: 'texte', E4: 'texte', O1: 'texte', O3: 'texte', T2: 'texte', T3: 'texte', T4: 'texte' };
+function controlIssues(user, { scope, days = 14 } = {}) {
+  const ids = visibleBrands(user).map((b) => b.blog_id);
+  if (!ids.length) return { items: [], hasMine: false, all: true, posts: 0 };
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const rows = db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid, a.result FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
+    WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND p.publication_date >= ? AND p.publication_date < ? AND COALESCE(p.client_status, '') <> 'publie' ORDER BY p.publication_date`)
+    .all(...ids, iso(today), iso(new Date(today.getTime() + days * 864e5)));
+  const email = String(user.email || '').toLowerCase();
+  const mine = rows.filter((r) => String(r.author || '').toLowerCase() === email);
+  const all = scope === 'tout' || !mine.length;
+  const list = all ? rows : mine;
+  const crit = Object.fromEntries(CRITERIA.map((c) => [c.id, c]));
+  const items = [];
+  for (const r of list) {
+    const d = Math.max(0, Math.round((Date.parse(r.publication_date.slice(0, 10)) - today.getTime()) / 864e5));
+    const urg = d <= 1 ? 3 : d <= 3 ? 2 : d <= 7 ? 1 : 0;
+    const add = (cat, base, text, fix = '', label = '') => items.push({ p: r, cat, text, fix, label, days: d, prio: base + urg });
+    if (r.client_status === 'refuse') add('client', 4, 'Refusé par le client', 'Lire le retour du client et corriger');
+    else if (r.unread_notes) add('client', 3, 'Commentaire client non lu', 'Lire le commentaire dans le post');
+    if (!r.aid) { add('non', 1, 'Pas encore contrôlé par l’IA', 'Lancer le contrôle'); continue; }
+    const res = JSON.parse(r.result || '{}');
+    for (const c of res.criteres || []) {
+      if (c.status !== 'pas_bon' && c.status !== 'ameliorer') continue;
+      const cat = CTRL_CAT[c.id] || 'texte';
+      const base = c.status === 'pas_bon' ? (crit[c.id]?.blocking ? 3 : 2) : (cat === 'faute' ? 2 : 0);
+      add(cat, base, c.explication || crit[c.id]?.label || '', c.correction || '', crit[c.id]?.label || c.id);
+    }
+  }
+  for (const it of items) it.level = it.prio >= 5 ? 'urgent' : it.prio >= 3 ? 'haute' : 'normale';
+  items.sort((a, b) => b.prio - a.prio || a.p.publication_date.localeCompare(b.p.publication_date));
+  return { items, hasMine: mine.length > 0, all, posts: list.length };
+}
+app.get('/controle', auth, (req, res) => {
+  const days = [7, 14, 30].includes(Number(req.query.jours)) ? Number(req.query.jours) : 14;
+  const data = controlIssues(req.user, { scope: req.query.qui, days });
+  const cat = ['faute', 'image', 'texte', 'client', 'non'].includes(req.query.cat) ? req.query.cat : '';
+  res.send(controlPage({ user: req.user, ...data, cat, days, scope: data.all ? 'tout' : 'moi', flash: res.locals.flash }));
+});
 
 app.get('/', auth, (req, res) => {
   const brands = visibleBrands(req.user);

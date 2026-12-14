@@ -11,13 +11,36 @@ const OBJ = { notoriete: 'Notoriété', engagement: 'Engagement', conversion: 'C
 // ---------------------------------------------------------------------------
 // Alertes d'anticipation (tableau de bord)
 // ---------------------------------------------------------------------------
+// Onglet Contrôle : liste unique triée par priorité, filtres simples par type.
+const CTRL = { faute: ['Fautes', 'Faute', 'rouge'], image: ['Images', 'Image', 'violet'], texte: ['Textes', 'Texte', 'bleu'], client: ['Retours client', 'Client', 'jaune'], non: ['Non contrôlés', 'Non contrôlé', 'gris'] };
+const LEVEL = { urgent: ['Urgent', 'rouge'], haute: ['Haute', 'jaune'], normale: ['Normale', 'gris'] };
+export function controlPage({ user, items, hasMine, posts, cat, days, scope, flash }) {
+  const q = (o) => '/controle?' + new URLSearchParams({ qui: scope, jours: days, cat, ...o }).toString().replace(/(^|&)cat=(&|$)/, '$1');
+  const count = (k) => items.filter((i) => i.cat === k).length;
+  const shown = cat ? items.filter((i) => i.cat === cat) : items;
+  const urgent = items.filter((i) => i.level === 'urgent').length;
+  const tabs = `<div class="ctrl-tabs"><a href="${q({ cat: '' })}" class="${cat ? '' : 'on'}">Tout <b>${items.length}</b></a>${Object.entries(CTRL).map(([k, [l]]) => `<a href="${q({ cat: k })}" class="${cat === k ? 'on' : ''}">${l} <b>${count(k)}</b></a>`).join('')}</div>`;
+  const opts = `<div class="ctrl-opts">${hasMine ? `<div class="seg"><a href="${q({ qui: 'moi' })}" class="${scope === 'moi' ? 'on' : ''}">Mes posts</a><a href="${q({ qui: 'tout' })}" class="${scope === 'tout' ? 'on' : ''}">Toute l’agence</a></div>` : ''}
+<div class="seg">${[7, 14, 30].map((d) => `<a href="${q({ jours: d })}" class="${days === d ? 'on' : ''}">${d} j</a>`).join('')}</div></div>`;
+  const row = (it) => { const [, l, c] = CTRL[it.cat]; const [ll, lc] = LEVEL[it.level];
+    return `<li class="ctrl-row lvl-${it.level}"><a href="/posts/${encodeURIComponent(it.p.id)}">${thumb(it.p, 'thumb sm')}
+<div class="ctrl-main"><div class="ctrl-top"><span class="badge ${lc}"><i></i>${ll}</span><span class="badge ${c}">${l}</span><b>${esc(it.p.brand_label)}</b><span class="muted small">${when(it.p.publication_date)}${it.days <= 1 ? ' · <b class="txt-rouge">très bientôt</b>' : ''}</span></div>
+<div class="ctrl-text">${it.label ? `<span class="muted">${esc(it.label)} : </span>` : ''}${esc(String(it.text).slice(0, 220))}</div>
+${it.fix ? `<div class="ctrl-fix">${icon('pen')}${esc(String(it.fix).slice(0, 260))}</div>` : ''}</div>${icon('right')}</a></li>`; };
+  return layout('Contrôle', user, `${pageHead('Contrôle', `${posts} post(s) à venir sur ${days} jours · ${items.length} point(s) à reprendre${urgent ? `, dont <b class="txt-rouge">${urgent} urgent(s)</b>` : ''}. Le plus important est en haut.`,
+  `<form method="post" action="/analyze-pending" data-busy="Lancement…"><input type="hidden" name="back" value="/controle"><button class="btn primary">${icon('sparkles')}Contrôler les posts non contrôlés</button></form>`)}
+<section class="panel">${opts}${tabs}
+${shown.length ? `<ul class="ctrl-list">${shown.slice(0, 200).map(row).join('')}</ul>` : empty('check', 'Rien à reprendre', cat ? 'Aucun point de ce type sur la période.' : 'Tous les posts à venir sont contrôlés, sans point à reprendre.')}
+<p class="small muted mt">Priorité = gravité du point (bloquant, faute, refus client) + proximité de la date de publication. Ouvrez le post pour corriger, puis relancez le contrôle IA.</p></section>`, flash, 'controle');
+}
+
 // Contrôle qualité personnel : 4 compteurs + une ligne par point à reprendre, triés par date de publication.
 const QC = { faute: ['Faute', 'rouge', 'type'], erreur: ['Erreur', 'rouge', 'alert'], revoir: ['À revoir', 'jaune', 'eye'], non: ['Non contrôlé', 'gris', 'sparkles'] };
 export function qcPanel(qc) {
   const { n, items, all, hasMine, total } = qc;
   const tile = (k, v) => `<a class="qc-tile qc-${k} ${v ? '' : 'zero'}" href="#qc-list" data-qc="${k}"><b>${v}</b><span>${QC[k][0]}${v > 1 && (k === 'faute' || k === 'erreur') ? 's' : ''}</span></a>`;
   const scope = hasMine ? `<div class="seg"><a href="/?qc=moi" class="${all ? '' : 'on'}">Mes posts</a><a href="/?qc=tout" class="${all ? 'on' : ''}">Toute l’agence</a></div>` : '';
-  return `<section class="panel qc"><div class="panel-head"><h2>${icon('check')}Contrôle qualité · 14 prochains jours</h2>${scope}</div>
+  return `<section class="panel qc"><div class="panel-head"><h2>${icon('check')}Contrôle qualité · 14 prochains jours</h2><div class="row-gap">${scope}<a href="/controle" class="link">Ouvrir l’onglet Contrôle</a></div></div>
 <p class="small muted">${total} post(s) à venir${all ? '' : ' dont vous êtes l’auteur'} · ${n.ok} sans remarque. Cliquez sur une ligne pour ouvrir le post et corriger.</p>
 <div class="qc-tiles">${tile('faute', n.faute)}${tile('erreur', n.erreur)}${tile('revoir', n.revoir)}${tile('non', n.non)}<span class="qc-tile qc-ok"><b>${n.ok}</b><span>OK</span></span></div>
 ${items.length ? `<ul class="qc-list" id="qc-list">${items.slice(0, 40).map((it) => { const [l, c] = QC[it.kind]; return `<li data-kind="${it.kind}"><a href="/posts/${encodeURIComponent(it.p.id)}"><span class="badge ${c}"><i></i>${l}</span><span class="qc-when">${when(it.p.publication_date)}</span><b class="qc-brand">${esc(it.p.brand_label)}</b><span class="qc-text" title="${esc(it.title || '')}">${esc(String(it.text || '').slice(0, 160))}</span>${icon('right')}</a></li>`; }).join('')}</ul>${items.length > 40 ? `<p class="small muted">… et ${items.length - 40} autre(s) : voir <a class="link" href="/posts?view=todo">tous les posts à traiter</a>.</p>` : ''}
