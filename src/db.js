@@ -50,6 +50,37 @@ CREATE TABLE IF NOT EXISTS status_log (
 );
 `);
 
+db.exec(`
+CREATE TABLE IF NOT EXISTS feedback (
+  id INTEGER PRIMARY KEY, ext_id TEXT UNIQUE, blog_id TEXT NOT NULL, post_id TEXT,
+  source TEXT NOT NULL,            -- metricool_note | metricool_review | cm
+  is_client INTEGER NOT NULL DEFAULT 1,
+  verdict TEXT,                    -- refuse | valide | commentaire | modifs
+  author TEXT, comment TEXT, post_text TEXT, post_media TEXT,
+  created_at TEXT NOT NULL, learned INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS feedback_blog ON feedback(blog_id, created_at);
+CREATE TABLE IF NOT EXISTS learnings (
+  id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, kind TEXT NOT NULL, -- aime | aime_pas | regle | info
+  text TEXT NOT NULL, why TEXT, source TEXT, feedback_ids TEXT, post_id TEXT,
+  active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, created_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS learnings_blog ON learnings(blog_id, active);
+CREATE TABLE IF NOT EXISTS insights (
+  id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, months INTEGER NOT NULL, data TEXT NOT NULL,
+  stats TEXT, created_at TEXT NOT NULL, created_by INTEGER
+);
+`);
+const addCol = (table, col, def) => {
+  if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`).get(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+};
+addCol('posts', 'client_status', "TEXT NOT NULL DEFAULT 'aucun'"); // aucun | brouillon | attente | refuse | valide | publie
+addCol('posts', 'post_type', 'TEXT');
+addCol('posts', 'notes_count', 'INTEGER NOT NULL DEFAULT 0');
+addCol('posts', 'unread_notes', 'INTEGER NOT NULL DEFAULT 0');
+addCol('posts', 'public_url', 'TEXT');
+addCol('posts', 'author', 'TEXT');
+
 // Migration : comptes désactivables.
 if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'active'").get()) {
   db.exec('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
