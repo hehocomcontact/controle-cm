@@ -39,10 +39,20 @@ CREATE TABLE IF NOT EXISTS contestations (
   id INTEGER PRIMARY KEY, analysis_id INTEGER NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
   criterion TEXT NOT NULL, user_id INTEGER, comment TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS invitations (
+  id INTEGER PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, -- invite | reset
+  email TEXT NOT NULL, name TEXT, role TEXT, brands TEXT, user_id INTEGER,
+  created_by INTEGER, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT
+);
 CREATE TABLE IF NOT EXISTS status_log (
   id INTEGER PRIMARY KEY, post_id TEXT NOT NULL, user_id INTEGER, status TEXT NOT NULL,
   comment TEXT, created_at TEXT NOT NULL
 );
 `);
+
+// Migration : comptes désactivables.
+if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'active'").get()) {
+  db.exec('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+}
 
 export const now = () => new Date().toISOString();

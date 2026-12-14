@@ -23,7 +23,7 @@ export function layout(title, user, body, flash) {
 <title>${esc(title)} · Control</title><link rel="stylesheet" href="/style.css"></head><body>
 ${user ? `<header><a class="brand" href="/">Control<span>CM</span></a><nav>
 <a href="/">Posts</a><a href="/clients">Fiches clients</a>${user.role === 'admin' ? '<a href="/admin/users">Équipe</a>' : ''}
-<form method="post" action="/logout"><button class="link">${esc(user.name)} · déconnexion</button></form></nav></header>` : ''}
+<a href="/account">${esc(user.name)}</a><form method="post" action="/logout"><button class="link">Déconnexion</button></form></nav></header>` : ''}
 <main>${flash ? `<div class="flash">${esc(flash)}</div>` : ''}${body}</main></body></html>`;
 }
 
@@ -118,14 +118,58 @@ export function clientPage({ user, brand, profile, flash }) {
 <button>Enregistrer la fiche</button></form>`, flash);
 }
 
-export function usersPage({ user, users, brands, flash }) {
-  return layout('Équipe', user, `<h1>Équipe</h1>
-<table><thead><tr><th>Nom</th><th>Email</th><th>Rôle</th><th>Clients affectés</th></tr></thead><tbody>
-${users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td><td>
-<form method="post" action="/admin/users/${u.id}/brands" class="inline">${brands.map((b) => `<label class="chk"><input type="checkbox" name="brands" value="${esc(b.blog_id)}" ${u.brands.includes(b.blog_id) ? 'checked' : ''}> ${esc(b.label)}</label>`).join('')}
-<button class="small secondary">Enregistrer</button></form></td></tr>`).join('')}</tbody></table>
-<h2>Ajouter un membre</h2><form method="post" action="/admin/users" class="card inline-form">
-<input name="name" placeholder="Prénom Nom" required><input type="email" name="email" placeholder="email" required>
-<input type="password" name="password" placeholder="Mot de passe (10 caractères min.)" minlength="10" required>
-<select name="role"><option value="cm">CM</option><option value="responsable">Responsable</option><option value="admin">Admin</option></select><button>Créer</button></form>`, flash);
+const ROLE_LABELS = { cm: 'CM', responsable: 'Responsable', admin: 'Admin' };
+const roleSelect = (cur) => Object.entries(ROLE_LABELS).map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join('');
+const brandChecks = (brands, checked = []) => brands.map((b) => `<label class="chk"><input type="checkbox" name="brands" value="${esc(b.blog_id)}" ${checked.includes(b.blog_id) ? 'checked' : ''}> ${esc(b.label)}</label>`).join('') || '<span class="muted small">Aucun client synchronisé pour l’instant.</span>';
+const fmtDay = (d) => new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
+
+export function usersPage({ user, users, invitations = [], link, brands, flash }) {
+  const linkBox = link ? `<div class="card linkbox"><strong>${link.kind === 'reset' ? 'Lien de réinitialisation' : 'Lien d’invitation'} pour ${esc(link.email)}</strong>
+<p class="muted small">À envoyer à la personne (email, Slack…). Valable ${7} jours, utilisable une seule fois. Il ne sera plus affiché ensuite.</p>
+<div class="inline-form"><input id="invlink" value="${esc(link.url)}" readonly onclick="this.select()"><button type="button" onclick="navigator.clipboard.writeText(document.getElementById('invlink').value);this.textContent='Copié ✓'">Copier</button></div></div>` : '';
+  return layout('Équipe', user, `<h1>Équipe</h1>${linkBox}
+<table><thead><tr><th>Nom</th><th>Email</th><th>Rôle</th><th>Clients affectés</th><th>Accès</th></tr></thead><tbody>
+${users.map((u) => `<tr class="${u.active ? '' : 'inactive'}"><td>${esc(u.name)}${u.active ? '' : ' <span class="muted small">(désactivé)</span>'}</td><td>${esc(u.email)}</td>
+<td><form method="post" action="/admin/users/${u.id}/role" class="inline"><select name="role" onchange="this.form.submit()">${roleSelect(u.role)}</select></form></td>
+<td>${u.role === 'cm' ? `<form method="post" action="/admin/users/${u.id}/brands" class="inline">${brandChecks(brands, u.brands)}
+<button class="small secondary">Enregistrer</button></form>` : '<span class="muted small">Voit tous les clients</span>'}</td>
+<td class="actions"><form method="post" action="/admin/users/${u.id}/reset" class="inline"><button class="small secondary">Lien nouveau mot de passe</button></form>
+${u.id === user.id ? '' : `<form method="post" action="/admin/users/${u.id}/active" class="inline"><button class="small secondary">${u.active ? 'Désactiver' : 'Réactiver'}</button></form>`}</td></tr>`).join('')}</tbody></table>
+${invitations.length ? `<h2>Invitations en attente</h2><table><tbody>${invitations.map((i) => `<tr><td>${esc(i.name || '')}</td><td>${esc(i.email)}</td><td>${ROLE_LABELS[i.role] || ''}</td><td class="muted small">expire le ${fmtDay(i.expires_at)}</td>
+<td><form method="post" action="/admin/invitations/${i.id}/revoke" class="inline"><button class="small secondary">Annuler</button></form></td></tr>`).join('')}</tbody></table>` : ''}
+<div class="grid2">
+<form method="post" action="/admin/invitations" class="card"><h2>Inviter par lien</h2>
+<p class="muted small">La personne choisit elle-même son mot de passe via le lien.</p>
+<label>Email<input type="email" name="email" required></label><label>Nom (facultatif)<input name="name" placeholder="Prénom Nom"></label>
+<label>Rôle<select name="role">${roleSelect('cm')}</select></label>
+<fieldset><legend class="small">Clients (pour une CM)</legend>${brandChecks(brands)}</fieldset><button>Créer le lien d’invitation</button></form>
+<form method="post" action="/admin/users" class="card"><h2>Ajouter avec un mot de passe</h2>
+<p class="muted small">Vous fixez le mot de passe et le transmettez vous-même.</p>
+<label>Nom<input name="name" placeholder="Prénom Nom" required></label><label>Email<input type="email" name="email" required></label>
+<label>Mot de passe (10 caractères min.)<input type="password" name="password" minlength="10" required autocomplete="new-password"></label>
+<label>Rôle<select name="role">${roleSelect('cm')}</select></label>
+<fieldset><legend class="small">Clients (pour une CM)</legend>${brandChecks(brands)}</fieldset><button>Créer le compte</button></form></div>
+<p class="muted small">CM : voit uniquement ses clients affectés. Responsable : voit tout et peut valider un post rouge. Admin : gère aussi l’équipe.</p>`, flash);
+}
+
+export function invitePage({ inv, error }) {
+  if (!inv) return layout('Lien invalide', null, `<div class="card login"><h1>Control<span>CM</span></h1>
+<p>Ce lien n’est plus valable (déjà utilisé ou expiré). Demandez un nouveau lien à votre administrateur.</p><p><a href="/login">Se connecter</a></p></div>`);
+  const reset = inv.kind === 'reset';
+  return layout(reset ? 'Nouveau mot de passe' : 'Invitation', null, `<form class="card login" method="post">
+<h1>Control<span>CM</span></h1><p class="muted">${reset ? 'Choisissez un nouveau mot de passe' : 'Vous êtes invité(e) à rejoindre Control CM'} pour <strong>${esc(inv.email)}</strong>.</p>
+${error ? `<p class="error">${esc(error)}</p>` : ''}
+${reset ? '' : `<label>Nom<input name="name" value="${esc(inv.name || '')}" required></label>`}
+<label>Mot de passe (10 caractères min.)<input type="password" name="password" minlength="10" required autocomplete="new-password" autofocus></label>
+<label>Confirmer le mot de passe<input type="password" name="password2" minlength="10" required autocomplete="new-password"></label>
+<button>${reset ? 'Enregistrer' : 'Créer mon compte'}</button></form>`);
+}
+
+export function accountPage({ user, error, flash }) {
+  return layout('Mon compte', user, `<h1>Mon compte</h1><form method="post" action="/account" class="card narrow">
+<p class="muted">${esc(user.name)} · ${esc(user.email)} · ${ROLE_LABELS[user.role]}</p>${error ? `<p class="error">${esc(error)}</p>` : ''}
+<label>Mot de passe actuel<input type="password" name="current" required autocomplete="current-password"></label>
+<label>Nouveau mot de passe (10 caractères min.)<input type="password" name="password" minlength="10" required autocomplete="new-password"></label>
+<label>Confirmer<input type="password" name="password2" minlength="10" required autocomplete="new-password"></label>
+<button>Changer le mot de passe</button></form>`, flash);
 }

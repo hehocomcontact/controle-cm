@@ -39,3 +39,12 @@ details{margin-top:6px;font-size:13px}details form{display:flex;gap:6px;margin-t
 .inline{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.chk{flex-direction:row;font-weight:400;font-size:13px;gap:4px;align-items:center}
 .inline-form{display:flex;gap:8px;flex-wrap:wrap}
 @media (max-width:900px){.grid2{grid-template-columns:1fr}.excerpt{display:none}}
+
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:16px}
+.grid2 .card label:not(.chk){display:block;margin-bottom:10px}.grid2 .card input:not([type=checkbox]),.grid2 .card select{width:100%}
+fieldset .chk{display:inline-flex;align-items:center;gap:6px;margin:4px 12px 4px 0}fieldset .chk input{width:auto}
+fieldset{border:1px solid var(--line);border-radius:8px;margin:0 0 12px;padding:8px 10px}
+.linkbox{margin-bottom:16px;border-color:#9ec5fe;background:#f3f8ff}.linkbox input{flex:1;min-width:260px}
+tr.inactive td{opacity:.55}td.actions form{display:inline-block;margin:0 4px 4px 0}
+.card.narrow{max-width:460px}.card.narrow label{display:block;margin-bottom:10px}.card.narrow input{width:100%}
+header nav a[href="/account"]{font-weight:600}

@@ -6,11 +6,12 @@ import crypto from 'node:crypto';
 import { db, now } from './db.js';
 import { DEMO, syncAll, syncPosts, syncBrands } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
-import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, PROFILE_FIELDS, POST_STATUS } from './views.js';
+import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, PROFILE_FIELDS, POST_STATUS } from './views.js';
 
 const app = express();
 app.set('trust proxy', 1);
 app.use(express.urlencoded({ extended: false }));
+app.use((req, res, next) => { req.body ??= {}; next(); });
 app.use(express.static(new URL('../public', import.meta.url).pathname));
 app.use(cookieSession({
   name: 'control_session',
@@ -23,6 +24,7 @@ app.use(cookieSession({
 const findUser = db.prepare('SELECT * FROM users WHERE id = ?');
 app.use((req, res, next) => {
   req.user = req.session?.uid ? findUser.get(req.session.uid) : null;
+  if (req.user && !req.user.active) { req.user = null; req.session = null; }
   res.locals.flash = req.session?.flash; if (req.session) req.session.flash = null;
   next();
 });
@@ -42,7 +44,7 @@ const canSee = (user, blogId) => visibleBrands(user).some((b) => b.blog_id === b
 // ---------- Installation (premier compte admin) ----------
 const noUsers = () => !db.prepare('SELECT COUNT(*) n FROM users').get().n;
 let setupCode = null;
-app.use((req, res, next) => (noUsers() && setupCode && !['/setup', '/health', '/style.css'].includes(req.path) ? res.redirect('/setup') : next()));
+app.use((req, res, next) => (noUsers() && setupCode && !['/setup', '/health', '/style.css'].includes(req.path) && !req.path.startsWith('/invite/') ? res.redirect('/setup') : next()));
 app.get('/setup', (req, res) => (noUsers() ? res.send(setupPage()) : res.redirect('/login')));
 app.post('/setup', (req, res) => {
   if (!noUsers() || !setupCode) return res.redirect('/login');
@@ -60,7 +62,7 @@ app.post('/setup', (req, res) => {
 app.get('/login', (req, res) => res.send(loginPage()));
 app.post('/login', (req, res) => {
   const u = db.prepare('SELECT * FROM users WHERE email = ?').get(String(req.body.email || '').toLowerCase().trim());
-  if (!u || !bcrypt.compareSync(String(req.body.password || ''), u.password_hash)) return res.status(401).send(loginPage('Email ou mot de passe incorrect.'));
+  if (!u || !u.active || !bcrypt.compareSync(String(req.body.password || ''), u.password_hash)) return res.status(401).send(loginPage('Email ou mot de passe incorrect.'));
   req.session.uid = u.id;
   res.redirect('/');
 });
@@ -184,20 +186,59 @@ app.post('/clients/:blogId', auth, (req, res) => {
 });
 
 // ---------- Administration ----------
-app.get('/admin/users', auth, role('admin'), (req, res) => {
-  const users = db.prepare('SELECT id, name, email, role FROM users ORDER BY name').all()
+const ROLES = ['cm', 'responsable', 'admin'];
+const INVITE_DAYS = 7;
+const hashToken = (t) => crypto.createHash('sha256').update(t).digest('hex');
+const baseUrl = (req) => (process.env.DOMAIN ? `https://${process.env.DOMAIN}` : `${req.protocol}://${req.get('host')}`);
+const adminCount = () => db.prepare("SELECT COUNT(*) n FROM users WHERE role = 'admin' AND active = 1").get().n;
+
+/** Crée un lien à usage unique (invitation ou réinitialisation) et renvoie son URL. */
+function createLink(req, { kind, email, name = null, role: r = null, brands = [], userId = null }) {
+  const token = crypto.randomBytes(24).toString('base64url');
+  db.prepare(`INSERT INTO invitations (token_hash, kind, email, name, role, brands, user_id, created_by, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(hashToken(token), kind, email, name, r, JSON.stringify(brands), userId, req.user.id, now(),
+    new Date(Date.now() + INVITE_DAYS * 864e5).toISOString());
+  return `${baseUrl(req)}/invite/${token}`;
+}
+const findLink = (token) => db.prepare('SELECT * FROM invitations WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?')
+  .get(hashToken(String(token)), now());
+
+function renderUsers(req, res, link) {
+  const users = db.prepare('SELECT id, name, email, role, active FROM users ORDER BY active DESC, name').all()
     .map((u) => ({ ...u, brands: db.prepare('SELECT blog_id FROM user_brands WHERE user_id = ?').all(u.id).map((x) => x.blog_id) }));
-  res.send(usersPage({ user: req.user, users, brands: db.prepare('SELECT * FROM brands ORDER BY label').all(), flash: res.locals.flash }));
-});
+  const invitations = db.prepare("SELECT * FROM invitations WHERE kind = 'invite' AND used_at IS NULL AND expires_at > ? ORDER BY id DESC").all(now());
+  res.send(usersPage({ user: req.user, users, invitations, link, brands: db.prepare('SELECT * FROM brands ORDER BY label').all(), flash: res.locals.flash }));
+}
+app.get('/admin/users', auth, role('admin'), (req, res) => renderUsers(req, res));
+
+// Ajout direct avec mot de passe.
 app.post('/admin/users', auth, role('admin'), (req, res) => {
   const { name, email, password, role: r } = req.body;
-  if (!['cm', 'responsable', 'admin'].includes(r) || String(password || '').length < 10) { flash(req, 'Données invalides.'); return res.redirect('/admin/users'); }
+  if (!ROLES.includes(r) || String(password || '').length < 10) { flash(req, 'Données invalides (mot de passe : 10 caractères min.).'); return res.redirect('/admin/users'); }
   try {
-    db.prepare('INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, ?)').run(String(email).toLowerCase().trim(), String(name).trim(), bcrypt.hashSync(password, 12), r);
-    flash(req, `${name} ajouté(e).`);
+    const u = db.prepare('INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, ?)').run(String(email).toLowerCase().trim(), String(name).trim(), bcrypt.hashSync(password, 12), r);
+    for (const b of [].concat(req.body.brands || [])) db.prepare('INSERT OR IGNORE INTO user_brands (user_id, blog_id) VALUES (?, ?)').run(u.lastInsertRowid, b);
+    flash(req, `${name} ajouté(e). Transmettez-lui son mot de passe.`);
   } catch { flash(req, 'Cet email existe déjà.'); }
   res.redirect('/admin/users');
 });
+
+// Invitation par lien.
+app.post('/admin/invitations', auth, role('admin'), (req, res) => {
+  const email = String(req.body.email || '').toLowerCase().trim();
+  const r = req.body.role;
+  if (!email.includes('@') || !ROLES.includes(r)) { flash(req, 'Email ou rôle invalide.'); return res.redirect('/admin/users'); }
+  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) { flash(req, 'Un compte existe déjà avec cet email.'); return res.redirect('/admin/users'); }
+  const link = createLink(req, { kind: 'invite', email, name: String(req.body.name || '').trim() || null, role: r, brands: [].concat(req.body.brands || []) });
+  renderUsers(req, res, { email, url: link, kind: 'invite' });
+});
+app.post('/admin/invitations/:id/revoke', auth, role('admin'), (req, res) => {
+  db.prepare('DELETE FROM invitations WHERE id = ? AND used_at IS NULL').run(req.params.id);
+  flash(req, 'Invitation annulée.');
+  res.redirect('/admin/users');
+});
+
+// Gestion d'un membre.
 app.post('/admin/users/:id/brands', auth, role('admin'), (req, res) => {
   const list = [].concat(req.body.brands || []);
   db.transaction(() => {
@@ -206,6 +247,74 @@ app.post('/admin/users/:id/brands', auth, role('admin'), (req, res) => {
   })();
   flash(req, 'Affectations enregistrées.');
   res.redirect('/admin/users');
+});
+app.post('/admin/users/:id/role', auth, role('admin'), (req, res) => {
+  const u = findUser.get(req.params.id);
+  if (!u || !ROLES.includes(req.body.role)) return res.redirect('/admin/users');
+  if (u.role === 'admin' && req.body.role !== 'admin' && adminCount() <= 1) { flash(req, 'Il doit rester au moins un admin.'); return res.redirect('/admin/users'); }
+  db.prepare('UPDATE users SET role = ? WHERE id = ?').run(req.body.role, u.id);
+  flash(req, `Rôle de ${u.name} mis à jour.`);
+  res.redirect('/admin/users');
+});
+app.post('/admin/users/:id/active', auth, role('admin'), (req, res) => {
+  const u = findUser.get(req.params.id);
+  if (!u) return res.redirect('/admin/users');
+  if (u.id === req.user.id) { flash(req, 'Vous ne pouvez pas désactiver votre propre compte.'); return res.redirect('/admin/users'); }
+  const active = u.active ? 0 : 1;
+  if (!active && u.role === 'admin' && adminCount() <= 1) { flash(req, 'Il doit rester au moins un admin.'); return res.redirect('/admin/users'); }
+  db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active, u.id);
+  flash(req, `${u.name} ${active ? 'réactivé(e)' : 'désactivé(e) : plus d’accès à l’app'}.`);
+  res.redirect('/admin/users');
+});
+app.post('/admin/users/:id/reset', auth, role('admin'), (req, res) => {
+  const u = findUser.get(req.params.id);
+  if (!u) return res.redirect('/admin/users');
+  const link = createLink(req, { kind: 'reset', email: u.email, userId: u.id });
+  renderUsers(req, res, { email: u.email, url: link, kind: 'reset' });
+});
+
+// Page publique du lien (création du compte ou nouveau mot de passe).
+app.get('/invite/:token', (req, res) => {
+  const inv = findLink(req.params.token);
+  res.status(inv ? 200 : 410).send(invitePage({ inv }));
+});
+app.post('/invite/:token', (req, res) => {
+  const inv = findLink(req.params.token);
+  if (!inv) return res.status(410).send(invitePage({ inv: null }));
+  const { password, password2 } = req.body;
+  const name = String(req.body.name || inv.name || '').trim();
+  if (String(password || '').length < 10) return res.status(400).send(invitePage({ inv, error: 'Mot de passe : 10 caractères minimum.' }));
+  if (password !== password2) return res.status(400).send(invitePage({ inv, error: 'Les deux mots de passe ne correspondent pas.' }));
+  let uid;
+  try {
+    db.transaction(() => {
+      if (inv.kind === 'reset') {
+        db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(password, 12), inv.user_id);
+        uid = inv.user_id;
+      } else {
+        if (!name) throw new Error('nom');
+        uid = db.prepare('INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, ?)').run(inv.email, name, bcrypt.hashSync(password, 12), inv.role).lastInsertRowid;
+        for (const b of JSON.parse(inv.brands || '[]')) db.prepare('INSERT OR IGNORE INTO user_brands (user_id, blog_id) SELECT ?, blog_id FROM brands WHERE blog_id = ?').run(uid, b);
+      }
+      db.prepare('UPDATE invitations SET used_at = ? WHERE id = ?').run(now(), inv.id);
+    })();
+  } catch (e) {
+    return res.status(400).send(invitePage({ inv, error: e.message === 'nom' ? 'Indiquez votre nom.' : 'Un compte existe déjà avec cet email.' }));
+  }
+  req.session.uid = uid;
+  flash(req, inv.kind === 'reset' ? 'Mot de passe mis à jour.' : 'Bienvenue sur Control CM !');
+  res.redirect('/');
+});
+
+// Mon compte : changer son mot de passe.
+app.get('/account', auth, (req, res) => res.send(accountPage({ user: req.user, flash: res.locals.flash })));
+app.post('/account', auth, (req, res) => {
+  const { current, password, password2 } = req.body;
+  if (!bcrypt.compareSync(String(current || ''), req.user.password_hash)) return res.status(400).send(accountPage({ user: req.user, error: 'Mot de passe actuel incorrect.' }));
+  if (String(password || '').length < 10 || password !== password2) return res.status(400).send(accountPage({ user: req.user, error: 'Nouveau mot de passe : 10 caractères min., identique dans les deux champs.' }));
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(password, 12), req.user.id);
+  flash(req, 'Mot de passe modifié.');
+  res.redirect('/account');
 });
 
 app.get('/health', (req, res) => res.json({ ok: true, metricool: DEMO ? 'demo' : 'api', ai: AI_DEMO ? 'demo' : 'claude' }));
