@@ -163,7 +163,7 @@ async function runAnalysis(post, userId, job, offset = 0) {
   ctx.feedback = [...own, ...ctx.feedback.filter((f) => !own.some((o) => o.comment === f.comment))];
   job?.done(offset + 1, `${ctx.insight ? 'goûts appris' : 'pas encore d’apprentissage'} · ${ctx.feedback.length} retour(s) · ${ctx.references.length} visuel(s) de référence`);
   const step = (k, state, detail) => { if (!job) return; if (state === 'doing') job.start(map[k], detail); else job.done(map[k], detail); };
-  const r = await analyzePost(post, brand, getProfile(post.blog_id), { ...ctx, step });
+  const r = await analyzePost(post, brand, fullProfile(post.blog_id), { ...ctx, step });
   db.prepare(`INSERT INTO analyses (post_id, created_at, created_by, model, score, color, blocking, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(post.id, now(), userId, r.model, r.score, r.color, r.blocking, JSON.stringify(r));
   if (r.color !== 'vert' && post.status === 'a_controler') db.prepare("UPDATE posts SET status = 'a_corriger' WHERE id = ?").run(post.id);
@@ -396,7 +396,7 @@ app.post('/posts/:id/retouch', auth, (req, res) => {
   const id = startJob({ kind: 'retouch', label: `Retouche IA · ${brand.label}`, blogId: post.blog_id, postId: post.id, userId: uid,
     steps: ['Préparation des corrections (Claude)', 'Nouveau visuel (fal.ai)', 'Vérification IA du résultat'], units: 1 }, async (job) => {
     job.start(0);
-    const profile = getProfile(post.blog_id);
+    const profile = fullProfile(post.blog_id);
     const ptext = Object.entries(profile).filter(([, v]) => String(v || '').trim()).map(([k, v]) => `${PROFILE_FIELDS.find(([f]) => f === k)?.[1] || k} : ${v}`).join('\n');
     const postFeedback = db.prepare("SELECT verdict, author, comment, created_at FROM feedback WHERE post_id = ? AND is_client = 1 AND (comment <> '' OR verdict = 'refuse') ORDER BY created_at DESC LIMIT 10").all(post.id);
     const pl = await planRetouch({ post, brand, profileText: ptext, learnings: activeLearnings(post.blog_id).slice(0, 30), points, instruction, media, postFeedback });
@@ -557,7 +557,7 @@ function lynxTools(user) {
     },
     client_knowledge: ({ client }) => {
       const b = findClient(client); const ins = latestInsight(b.blog_id);
-      return { client: b.label, fiche: getProfile(b.blog_id), apprentissages: activeLearnings(b.blog_id).map((l) => ({ type: l.kind, texte: l.text, pourquoi: l.why, source: l.source })),
+      return { client: b.label, fiche: fullProfile(b.blog_id), apprentissages: activeLearnings(b.blog_id).map((l) => ({ type: l.kind, texte: l.text, pourquoi: l.why, source: l.source })),
         historique: ins ? { mois: ins.months, date: ins.created_at, ...ins.data } : null, derniers_retours: clientFeedback(b.blog_id, 12).map((f) => ({ verdict: f.verdict, commentaire: f.comment, date: f.created_at })) };
     },
     client_feedback: ({ from, to, client }) => {
@@ -1037,7 +1037,7 @@ app.post('/editorial', auth, (req, res) => {
     const existing = db.prepare('SELECT publication_date, networks, text FROM posts WHERE blog_id = ? AND substr(publication_date,1,7) = ? ORDER BY publication_date').all(blogId, month);
     job.done(0, `${insight ? 'historique analysé' : 'pas d’historique'} · ${learnings.length} apprentissage(s) · ${existing.length} post(s) déjà prévus`);
     const keys = { temps_forts: 1, redaction: 2 };
-    const data = await generateEditorial({ brand, profile: getProfile(blogId), insight, learnings, feedback, existing, month, perWeek, networks, brief, step: (k, st, d) => job.set(keys[k], st, d) });
+    const data = await generateEditorial({ brand, profile: fullProfile(blogId), insight, learnings, feedback, existing, month, perWeek, networks, brief, step: (k, st, d) => job.set(keys[k], st, d) });
     const pid = db.prepare('INSERT INTO editorial_plans (blog_id, month, brief, data, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(blogId, month, brief, JSON.stringify(data), now(), uid).lastInsertRowid;
     return { message: `${data.posts.length} posts proposés.`, redirect: `/editorial/${pid}` };
   });
@@ -1053,7 +1053,7 @@ async function verifyInChunks(brand, texts, job) {
   const out = [];
   for (let k = 0; k < texts.length; k += 15) {
     job.start(0, `${Math.min(k + 15, texts.length)}/${texts.length} texte(s)`);
-    out.push(...await checkTexts({ brand, profile: getProfile(brand.blog_id), texts: texts.slice(k, k + 15) }));
+    out.push(...await checkTexts({ brand, profile: fullProfile(brand.blog_id), texts: texts.slice(k, k + 15) }));
   }
   job.done(0, `${out.filter((v) => !v.ok || v.fautes.length).length} texte(s) à reprendre`);
   return Object.fromEntries(out.map((v) => [v.ref, { ok: v.ok, fautes: v.fautes, remarques: v.remarques, at: now() }]));
@@ -1079,7 +1079,7 @@ app.post('/editorial/:id/tournage', auth, planGuard, (req, res) => {
   if (!posts.length) { flash(req, 'Aucun brief visuel dans ce planning.'); return res.redirect(`/editorial/${plan.id}/tournage`); }
   const jid = startJob({ kind: 'shoot', label: `Brief de tournage · ${brand.label}`, blogId: plan.blog_id, postId: `plan-${plan.id}`, userId: req.user.id, steps: ['Regroupement des visuels en séances'] }, async (job) => {
     job.start(0);
-    const t = await shootBrief({ brand, profile: getProfile(plan.blog_id), posts });
+    const t = await shootBrief({ brand, profile: fullProfile(plan.blog_id), posts });
     const fresh = getPlan(plan.id); fresh.data.tournage = { ...t, created_at: now() }; savePlan(fresh);
     job.done(0, `${t.seances.length} séance(s), ${t.seances.reduce((n, s) => n + s.plans.length, 0)} plans`);
     return { redirect: `/editorial/${plan.id}/tournage` };
@@ -1106,7 +1106,7 @@ app.post('/editorial/:id/items/:item', auth, planGuard, async (req, res) => {
     const jid = startJob({ kind: 'editorial_item', label: `Idée « ${item.titre} » retravaillée`, blogId: plan.blog_id, postId: `plan-${plan.id}`, userId: req.user.id, steps: ['Réécriture par l’IA'] }, async (job) => {
       job.start(0);
       const fresh = getPlan(plan.id); const idx = fresh.data.posts.findIndex((p) => p.id === item.id);
-      const next = await regenerateItem({ brand: getBrand(plan.blog_id), profile: getProfile(plan.blog_id), plan: fresh.data, item: fresh.data.posts[idx], instruction });
+      const next = await regenerateItem({ brand: getBrand(plan.blog_id), profile: fullProfile(plan.blog_id), plan: fresh.data, item: fresh.data.posts[idx], instruction });
       fresh.data.posts[idx] = next; savePlan(fresh); job.done(0);
       return { redirect: `/editorial/${plan.id}#idee-${item.id}` };
     });
@@ -1153,6 +1153,32 @@ app.get('/editorial/:id/export.md', auth, planGuard, (req, res) => {
 
 // ---------- Onglets client : stratégie, feed, espace client ----------
 const latestStrategy = (blogId) => { const r = db.prepare('SELECT * FROM strategies WHERE blog_id = ? ORDER BY id DESC LIMIT 1').get(blogId); return r ? { ...r, data: JSON.parse(r.data) } : null; };
+
+/**
+ * Mémoire complète d'un client pour toutes les IA : fiche + goûts appris (historique 12 mois), journal d'apprentissage,
+ * derniers retours du client, stratégie du compte et benchmark concurrents. Ajoutée à la fiche sous « memoire_client ».
+ */
+function clientMemo(blogId) {
+  const parts = [];
+  const ins = latestInsight(blogId)?.data;
+  if (ins) {
+    if (ins.synthese) parts.push(`Synthèse de l'historique : ${ins.synthese}`);
+    if (ins.aime?.length) parts.push(`Le client aime : ${ins.aime.slice(0, 8).join(' ; ')}`);
+    if (ins.aime_pas?.length) parts.push(`Le client n'aime pas : ${ins.aime_pas.slice(0, 8).join(' ; ')}`);
+  }
+  const learned = activeLearnings(blogId).slice(0, 20);
+  if (learned.length) parts.push(`Journal d'apprentissage :\n${learned.map((l) => `- [${l.kind}] ${l.text}`).join('\n')}`);
+  const agency = activeLearnings(AGENCY).slice(0, 10);
+  if (agency.length) parts.push(`Règles de l'agence :\n${agency.map((l) => `- ${l.text}`).join('\n')}`);
+  const fb = db.prepare("SELECT verdict, comment, created_at FROM feedback WHERE blog_id = ? AND is_client = 1 AND (comment <> '' OR verdict = 'refuse') ORDER BY created_at DESC LIMIT 10").all(blogId);
+  if (fb.length) parts.push(`Derniers retours du client :\n${fb.map((f) => `- ${String(f.created_at).slice(0, 10)} ${f.verdict}${f.comment ? ` : « ${String(f.comment).slice(0, 200)} »` : ''}`).join('\n')}`);
+  const st = latestStrategy(blogId)?.data;
+  if (st) parts.push(`Stratégie du compte : ${st.positionnement || ''}${st.piliers?.length ? ` · piliers : ${st.piliers.map((p) => `${p.nom} ${p.part ?? ''}%`).join(', ')}` : ''}${st.a_eviter?.length ? ` · à éviter : ${st.a_eviter.slice(0, 5).join(' ; ')}` : ''}`);
+  const bench = db.prepare("SELECT data FROM benchmarks WHERE blog_id = ? AND data IS NOT NULL").get(blogId);
+  if (bench) { const b = JSON.parse(bench.data); parts.push(`Benchmark concurrents : ${b.synthese}${b.opportunites?.length ? ` · opportunités : ${b.opportunites.slice(0, 4).map((o) => o.action).join(' ; ')}` : ''}${b.a_eviter?.length ? ` · à éviter : ${b.a_eviter.slice(0, 3).join(' ; ')}` : ''}`); }
+  return parts.join('\n').slice(0, 6000);
+}
+const fullProfile = (blogId) => { const memo = clientMemo(blogId); return memo ? { ...getProfile(blogId), memoire_client: memo } : getProfile(blogId); };
 const latestFeedReview = (blogId) => { const r = db.prepare('SELECT * FROM feed_reviews WHERE blog_id = ? ORDER BY id DESC LIMIT 1').get(blogId); return r ? { ...r, data: JSON.parse(r.data) } : null; };
 
 function feedTiles(brand) {
@@ -1226,7 +1252,7 @@ app.post('/clients/:blogId/concurrents', auth, clientGuard, (req, res) => {
   const id = runningJob('bench', blogId)?.id || startJob({ kind: 'bench', label: `Benchmark concurrents · ${brand.label}`, blogId, userId: uid,
     steps: ['Recherche web : comptes et contenus des concurrents', 'Rédaction du benchmark'] }, async (job) => {
     const keys = { web: 0, redaction: 1 };
-    const data = await benchmarkCompetitors({ brand, profile: getProfile(blogId), competitors, insight: latestInsight(blogId)?.data || null, step: (k, st, d) => job.set(keys[k], st, d) });
+    const data = await benchmarkCompetitors({ brand, profile: fullProfile(blogId), competitors, insight: latestInsight(blogId)?.data || null, step: (k, st, d) => job.set(keys[k], st, d) });
     db.prepare('UPDATE benchmarks SET data = ?, created_at = ? WHERE blog_id = ?').run(JSON.stringify(data), now(), blogId);
     return { redirect: `/clients/${encodeURIComponent(blogId)}?tab=concurrents` };
   });
@@ -1241,7 +1267,7 @@ app.post('/clients/:blogId/feed/review', auth, clientGuard, (req, res) => {
   const blogId = req.params.blogId; const brand = getBrand(blogId); const uid = req.user.id;
   const id = runningJob('feed_review', blogId)?.id || startJob({ kind: 'feed_review', label: `Revue du feed Instagram · ${brand.label}`, blogId, userId: uid, steps: ['Chargement des visuels', 'Analyse de la cohérence par l’IA'] }, async (job) => {
     job.start(0); const { tiles } = feedTiles(brand); job.done(0, `${tiles.length} case(s)`);
-    job.start(1); const data = await reviewFeed({ brand, profile: getProfile(blogId), tiles }); job.done(1, `note ${data.note}/100`);
+    job.start(1); const data = await reviewFeed({ brand, profile: fullProfile(blogId), tiles }); job.done(1, `note ${data.note}/100`);
     db.prepare('INSERT INTO feed_reviews (blog_id, data, created_at, created_by) VALUES (?, ?, ?, ?)').run(blogId, JSON.stringify(data), now(), uid);
     return { redirect: `/clients/${encodeURIComponent(blogId)}?tab=feed` };
   });
@@ -1281,7 +1307,7 @@ async function buildReport(blogId, period, uid, rep = () => {}) {
   const top = [...cur.list].sort((a, b) => (b.taux ?? 0) - (a.taux ?? 0) || b.interactions - a.interactions).slice(0, 5);
   rep('stats', 'done', `${cur.total.posts} post(s) sur la période, ${prev.total.posts} sur la précédente${errors.length ? ` · ${errors.length} source(s) indisponible(s)` : ''}`);
   const feedback = db.prepare(`SELECT verdict, comment FROM feedback WHERE blog_id = ? AND is_client = 1 AND substr(created_at,1,7) IN (${curM.map(() => '?').join(',')})`).all(blogId, ...curM);
-  const data = await generateReport({ brand, profile: getProfile(blogId), insight: latestInsight(blogId)?.data || null, strategy: latestStrategy(blogId)?.data || null,
+  const data = await generateReport({ brand, profile: fullProfile(blogId), insight: latestInsight(blogId)?.data || null, strategy: latestStrategy(blogId)?.data || null,
     periodLabel: periodLabel(period), cur, prev, top, feedback, step: rep });
   const strip = (s) => ({ months: s.months, total: s.total, per: s.per, days: s.days });
   const planning = cur.list.map((p) => ({ network: p.network, type: p.type, date: p.date, text: String(p.text).slice(0, 80), image: p.image }));
@@ -1484,7 +1510,7 @@ async function runStudio({ blogId, theme, count, assetIds, useLibrary, date, uid
   let assets = assetIds.length ? assetIds.map((id) => assetRow(db.prepare('SELECT * FROM media_assets WHERE id = ? AND blog_id = ?').get(id, blogId))).filter(Boolean)
     : useLibrary ? clientAssets(blogId).filter((a) => a.description).slice(0, 12) : [];
   rep('ia', 'doing');
-  const out = await proposePosts({ brand, profile: getProfile(blogId), strategy: latestStrategy(blogId)?.data || null, insight: latestInsight(blogId)?.data || null,
+  const out = await proposePosts({ brand, profile: fullProfile(blogId), strategy: latestStrategy(blogId)?.data || null, insight: latestInsight(blogId)?.data || null,
     learnings: activeLearnings(blogId).slice(0, 25), assets, theme: theme + (date ? ` (publication autour du ${date})` : ''), count, networks: brandNets(brand), step: rep });
   const props = out.propositions.map((p) => ({ ...p, asset_ids: p.medias.map((n) => assets[n - 1]?.id).filter(Boolean), reseaux: p.reseaux.map((r) => ({ ...r, statut: 'propose' })),
     ...(date && !p.date_conseillee?.startsWith(date.slice(0, 7)) ? { date_conseillee: date } : {}) }));
@@ -1653,7 +1679,7 @@ const activeBrandIds = (ids) => (ids.length ? db.prepare(`SELECT DISTINCT blog_i
 async function ideasFor(brand, userId) {
   const blogId = brand.blog_id;
   const recent = db.prepare('SELECT text FROM posts WHERE blog_id = ? AND publication_date >= ? ORDER BY publication_date DESC LIMIT 25').all(blogId, new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10)).map((r) => r.text).filter(Boolean);
-  const idees = await generateIdeas({ brand, profile: getProfile(blogId), insight: latestInsight(blogId)?.data || null, learnings: activeLearnings(blogId).slice(0, 25),
+  const idees = await generateIdeas({ brand, profile: fullProfile(blogId), insight: latestInsight(blogId)?.data || null, learnings: activeLearnings(blogId).slice(0, 25),
     seasons: upcomingSeasons(30).filter((e) => !e.sector || sectorsOf(brand).includes(e.sector)).map((e) => `${e.date.toISOString().slice(0, 10)} ${e.label}`), recent, networks: brandNets(brand) });
   db.prepare('INSERT INTO idea_banks (blog_id, week, data, created_at, created_by) VALUES (?, ?, ?, ?, ?)').run(blogId, weekOf(), JSON.stringify(idees.map((x, i) => ({ ...x, i, statut: 'nouvelle' }))), now(), userId || null);
   return idees.length;
@@ -1770,7 +1796,7 @@ async function syncComments(brand, rep = () => {}) {
   }
   const todo = db.prepare("SELECT * FROM comments WHERE blog_id = ? AND categorie IS NULL ORDER BY id DESC LIMIT 60").all(brand.blog_id);
   if (todo.length) {
-    const sug = await suggestReplies({ brand, profile: getProfile(brand.blog_id), comments: todo });
+    const sug = await suggestReplies({ brand, profile: fullProfile(brand.blog_id), comments: todo });
     const up = db.prepare('UPDATE comments SET categorie = ?, priorite = ?, reponse = ?, status = CASE WHEN ? = \'spam\' THEN \'ignore\' ELSE status END WHERE id = ?');
     for (const s of sug) up.run(s.categorie, s.priorite, s.reponse, s.categorie, s.id);
   }

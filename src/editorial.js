@@ -179,7 +179,7 @@ const FEED_SCHEMA = {
 export async function reviewFeed({ brand, profile, tiles }) {
   if (AI_DEMO) { await sleep(1000); return { note: 72, verdict: 'Mode démo : revue fictive.', palette: 'Tons chauds', rythme: 'Bonne alternance', points_forts: ['Lumière naturelle'], problemes: [{ probleme: 'Deux visuels texte côte à côte', cases: [1, 2] }], recommandations: ['Intercaler une photo humaine'], images: 0 }; }
   const content = [{ type: 'text', text: `Feed Instagram de « ${brand.label} », affiché en grille de 3 colonnes. Les cases sont numérotées de gauche à droite et de haut en bas ; la case 1 est la plus récente. Les cases marquées « À VENIR » ne sont pas encore publiées : ce sont elles qu'on peut encore changer.
-Charte et fiche : ${['identite', 'charte', 'regles_visuelles', 'interdits', 'references'].map((k) => profile[k] ? `${k} : ${profile[k]}` : '').filter(Boolean).join(' | ').slice(0, 3000) || '(fiche vide)'}` }];
+Charte et fiche : ${['identite', 'charte', 'regles_visuelles', 'interdits', 'references', 'memoire_client'].map((k) => profile[k] ? `${k} : ${profile[k]}` : '').filter(Boolean).join(' | ').slice(0, 3000) || '(fiche vide)'}` }];
   let n = 0;
   for (const [i, t] of tiles.entries()) {
     if (!t.image) continue;
@@ -217,7 +217,7 @@ export async function checkTexts({ brand, profile, texts }) {
     const m = /\b(des ce soir|a découvrir)\b/i.exec(t.texte || '');
     return { ref: t.ref, ok: !m, fautes: m ? [{ avant: m[0], apres: m[0].toLowerCase() === 'des ce soir' ? 'dès ce soir' : 'À découvrir' }] : [], remarques: [] };
   });
-  const fiche = ['ton', 'mentions', 'interdits', 'dictionnaire'].map((k) => (profile?.[k] ? `- ${k} : ${profile[k]}` : '')).filter(Boolean).join('\n') || '(fiche vide)';
+  const fiche = ['ton', 'mentions', 'interdits', 'dictionnaire', 'memoire_client'].map((k) => (profile?.[k] ? `- ${k} : ${profile[k]}` : '')).filter(Boolean).join('\n') || '(fiche vide)';
   const r = await call({
     model: MODEL, max_tokens: 12000,
     system: "Tu es correcteur pour une agence de community management. Pour chaque texte : relève les fautes d'orthographe, de grammaire, d'accents et de typographie française (avec le passage exact « avant » et sa correction « après »), puis au plus 3 remarques courtes sur le ton, les mentions obligatoires et les hashtags au regard de la fiche client. Les mots du dictionnaire de marque ne sont jamais des fautes. Ne réécris pas le texte. En français.",
@@ -260,7 +260,7 @@ export async function shootBrief({ brand, profile, posts }) {
         plans: l.map((p) => ({ refs: [String(p.id)], plan: p.titre, cadrage: 'Plan moyen', format: k === 'Vidéo' ? 'vidéo verticale 9:16' : 'photo 4:5', notes: p.brief_visuel })) })),
       a_eviter: ['Contre-jour', 'Arrière-plan encombré'] };
   }
-  const fiche = ['identite', 'ton', 'visuel', 'interdits'].map((k) => (profile?.[k] ? `- ${k} : ${profile[k]}` : '')).filter(Boolean).join('\n') || '(fiche vide)';
+  const fiche = ['identite', 'ton', 'visuel', 'interdits', 'memoire_client'].map((k) => (profile?.[k] ? `- ${k} : ${profile[k]}` : '')).filter(Boolean).join('\n') || '(fiche vide)';
   const r = await call({
     model: MODEL, max_tokens: 12000,
     system: "Tu es directeur de production photo/vidéo pour une agence de community management. À partir des posts prévus ce mois-ci et de leur brief visuel, prépare un brief de tournage concret pour le CM ou le photographe : regroupe les prises de vue en séances (par lieu et moment), liste les plans à ramener avec cadrage et format, le matériel et ce qu'il faut éviter. Un même plan peut servir plusieurs posts. Sois bref et actionnable. En français.",
@@ -286,7 +286,7 @@ export async function generateIdeas({ brand, profile, insight, learnings, season
       ['Avis client en vidéo', 'reel', 'preuve_sociale'], ['Offre de la semaine', 'post', 'promo'], ['3 erreurs à éviter', 'carrousel', 'information'], ['Sondage en story', 'story', 'engagement'], ['Le produit vu de près', 'post', 'inspiration'], ['Les coulisses d’une commande', 'reel', 'coulisses']];
     return base.map(([titre, format, type_contenu], i) => ({ titre, accroche: `${titre} : mode démo, accroche d’exemple.`, format, reseau: networks[i % networks.length] || 'instagram', type_contenu, visuel: 'Visuel lumineux, sujet centré.', pourquoi: 'Mode démo.' }));
   }
-  const fiche = ['identite', 'cible', 'ton', 'piliers', 'interdits'].map((k) => (profile?.[k] ? `- ${k} : ${profile[k]}` : '')).filter(Boolean).join('\n') || '(fiche vide)';
+  const fiche = ['identite', 'cible', 'ton', 'piliers', 'interdits', 'memoire_client'].map((k) => (profile?.[k] ? `- ${k} : ${profile[k]}` : '')).filter(Boolean).join('\n') || '(fiche vide)';
   const r = await call({
     model: MODEL, max_tokens: 10000,
     system: "Tu es le meilleur community manager de France. Propose 10 idées de posts nouvelles et concrètes pour la semaine à venir pour ce client : variées (formats, types de contenu), adaptées à son secteur, à ce qui a marché dans son historique, aux temps forts proches et aux tendances actuelles des réseaux. Pas de redite des posts récents. Respecte les interdits de la fiche. En français.",
