@@ -311,7 +311,7 @@ export function clientPage({ user, brand, profile, proposal, insight, learnings,
   const enc = encodeURIComponent(brand.blog_id);
   const nFb = feedback.filter((f) => f.is_client).length;
   const filled = PROFILE_FIELDS.filter(([k]) => String(profile[k] || '').trim()).length;
-  const tabs = [['apercu', 'Aperçu'], ['apprentissages', 'Goûts et journal', learnings.length], ['retours', 'Retours client', nFb], ['fiche', 'Fiche écosystème', `${Math.round((filled / PROFILE_FIELDS.length) * 100)} %`], ['strategie', 'Stratégie'], ['medias', 'Médiathèque'], ['feed', 'Feed Instagram'], ['commentaires', 'Commentaires'], ...(user.role !== 'cm' ? [['espace', 'Espace client']] : [])];
+  const tabs = [['apercu', 'Aperçu'], ['apprentissages', 'Goûts et journal', learnings.length], ['retours', 'Retours client', nFb], ['fiche', 'Fiche écosystème', `${Math.round((filled / PROFILE_FIELDS.length) * 100)} %`], ['strategie', 'Stratégie'], ['concurrents', 'Concurrents'], ['medias', 'Médiathèque'], ['feed', 'Feed Instagram'], ['commentaires', 'Commentaires'], ...(user.role !== 'cm' ? [['espace', 'Espace client']] : [])];
   const running = (k) => jobs.some((j) => j.kind === k && j.status === 'running');
   const ins = insight?.data;
   const likes = [...(ins?.aime || []).map((x) => ({ text: x.point, why: x.preuve, src: 'historique' })), ...learnings.filter((l) => l.kind === 'aime').map((l) => ({ text: l.text, why: l.why, src: l.source, id: l.id }))];

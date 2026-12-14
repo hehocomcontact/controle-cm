@@ -189,3 +189,63 @@ ${insight ? `APPRENTISSAGES : ${(insight.recommandations || []).join(' ; ').slic
   step('redaction', 'done');
   return r.parsed_output;
 }
+
+// ---------------------------------------------------------------------------
+// Benchmark de 3 concurrents par client (recherche web puis synthèse structurée).
+const BENCH_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['synthese', 'concurrents', 'opportunites', 'a_tester', 'a_eviter'],
+  properties: {
+    synthese: { type: 'string', description: 'Trois phrases : où se situe le client face à ses concurrents sur les réseaux' },
+    concurrents: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['nom', 'positionnement', 'reseaux', 'frequence', 'formats', 'ce_qui_marche', 'points_faibles', 'note'],
+      properties: { nom: { type: 'string' }, positionnement: { type: 'string' }, reseaux: { type: 'string', description: 'Comptes trouvés et taille d’audience si visible' },
+        frequence: { type: 'string' }, formats: { type: 'string' }, ce_qui_marche: { type: 'array', items: { type: 'string' } }, points_faibles: { type: 'array', items: { type: 'string' } },
+        note: { type: 'integer', description: 'Force sur les réseaux de 1 à 5 (5 = très fort)' } } } },
+    opportunites: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['action', 'priorite', 'pourquoi'], properties: { action: { type: 'string' }, priorite: PRIO, pourquoi: { type: 'string' } } } },
+    a_tester: { type: 'array', items: { type: 'string' }, description: 'Formats ou idées vus chez les concurrents à adapter, pas copier' },
+    a_eviter: { type: 'array', items: { type: 'string' } },
+  },
+};
+export async function benchmarkCompetitors({ brand, profile, competitors, insight, step }) {
+  if (AI_DEMO) {
+    step('web', 'doing'); await sleep(600); step('web', 'done', 'mode démo'); step('redaction', 'doing'); await sleep(600); step('redaction', 'done');
+    return { synthese: 'Mode démo : benchmark fictif pour tester l’écran.', concurrents: competitors.map((c, i) => ({ nom: c.nom, positionnement: 'Exemple', reseaux: 'Instagram ~2 000 abonnés', frequence: '3 posts / semaine', formats: 'reels, carrousels',
+      ce_qui_marche: ['Reels coulisses'], points_faibles: ['Peu de réponses aux commentaires'], note: 3 + (i % 2) })), opportunites: [{ action: 'Publier plus de reels courts', priorite: 'haute', pourquoi: 'Les concurrents y prennent l’audience' }],
+      a_tester: ['Série hebdomadaire « 1 question à l’équipe »'], a_eviter: ['Visuels promo trop chargés'], sources: [] };
+  }
+  step('web', 'doing', 'comptes et contenus des concurrents');
+  const tools = [
+    { type: 'web_search_20260318', name: 'web_search', max_uses: 9, user_location: { type: 'approximate', country: 'FR' } },
+    { type: 'web_fetch_20260318', name: 'web_fetch', max_uses: 6 },
+  ];
+  const messages = [{ role: 'user', content: `Benchmark social media pour « ${brand.label} » face à ces concurrents :
+${competitors.map((c) => `- ${c.nom}${c.lien ? ` (${c.lien})` : ''}`).join('\n')}
+
+Pour chaque concurrent, trouve ses comptes (Instagram, Facebook, TikTok, LinkedIn selon le secteur), la taille d'audience visible, le rythme de publication, les formats et thèmes récurrents, ce qui semble bien marcher (posts mis en avant, avis, presse) et les faiblesses. Note factuelle en français avec les URLs. N'invente rien : écris « non trouvé » si besoin.` }];
+  const notes = [], sources = new Set();
+  let response, container, n = 0;
+  for (let i = 0; i < 6; i++) {
+    response = await call({ model: MODEL, max_tokens: 12000, tools, messages, output_config: { effort: 'medium' }, ...(container ? { container } : {}) });
+    if (response.container?.id) container = response.container.id;
+    for (const b of response.content) {
+      if (b.type === 'text') notes.push(b.text);
+      if (b.type === 'server_tool_use') { n++; if (b.input?.url) sources.add(b.input.url); }
+      if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) for (const r of b.content.slice(0, 3)) if (r.url) sources.add(r.url);
+    }
+    step('web', 'doing', `${n} recherche(s) / page(s)`);
+    if (response.stop_reason !== 'pause_turn') break;
+    messages.push({ role: 'assistant', content: response.content });
+  }
+  check(response);
+  step('web', 'done', `${n} recherche(s) / page(s), ${sources.size} source(s)`);
+  step('redaction', 'doing');
+  const r = await call({
+    model: MODEL, max_tokens: 12000,
+    system: "Tu es le meilleur stratège social media de France. À partir de la note de recherche, écris un benchmark concurrentiel court et actionnable pour l'équipe de CM : où le client se situe, ce que les concurrents font mieux ou moins bien, et des opportunités concrètes. Appuie-toi uniquement sur la note ; n'invente pas de chiffres. En français.",
+    output_config: { effort: 'medium', format: betaJSONSchemaOutputFormat(BENCH_SCHEMA) },
+    messages: [{ role: 'user', content: `CLIENT : ${brand.label}\nRÉSEAUX : ${JSON.parse(brand.networks || '[]').join(', ')}\nFICHE :\n${ficheText(profile)}\n\nCE QUI MARCHE CHEZ LE CLIENT (historique) :\n${insight ? JSON.stringify(insight).slice(0, 6000) : '(pas d’analyse)'}\n\nNOTE DE RECHERCHE :\n${notes.join('\n').slice(0, 25000)}` }],
+  }, true);
+  check(r);
+  if (!r.parsed_output) throw new Error('Benchmark illisible, relancez.');
+  step('redaction', 'done');
+  return { ...r.parsed_output, sources: [...sources].slice(0, 30) };
+}

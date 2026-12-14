@@ -386,3 +386,22 @@ ${brand ? '' : `<a class="btn sm ghost" href="/idees?brand=${encodeURIComponent(
   return layout('Banque d’idées', user, `${pageHead('Banque d’idées', '10 idées de posts par client et par semaine, nourries par l’historique, la fiche, les temps forts et les tendances. Ajoutez celles qui vous plaisent au planning du mois en un clic.', `${sel}${gen}`)}
 ${jobsPanel(jobs)}${body}`, flash, 'idees');
 }
+
+// ---------------------------------------------------------------------------
+// Benchmark concurrents (onglet de la fiche client)
+export function benchBody({ brand, bench, running }) {
+  const list = bench?.competitors || []; const d = bench?.data; const prio = (x) => `<span class="chip ${PRIO_TONE[x] || 'gris'}">${esc(x)}</span>`;
+  const form = `<section class="panel"><div class="panel-head"><h2>${icon('target')}Concurrents suivis</h2></div>
+<form method="post" action="/clients/${encodeURIComponent(brand.blog_id)}/concurrents" data-busy="Analyse…" class="bench-form">
+${[0, 1, 2].map((i) => `<div class="bench-row"><input name="nom" placeholder="Concurrent ${i + 1} (nom)" value="${esc(list[i]?.nom || '')}"><input name="lien" placeholder="Lien Instagram ou site (facultatif)" value="${esc(list[i]?.lien || '')}"></div>`).join('')}
+<div class="row-gap"><button class="btn primary" formaction="/clients/${encodeURIComponent(brand.blog_id)}/concurrents?go=1"${running ? ' disabled' : ''}>${icon('search')}${d ? 'Relancer le benchmark' : 'Lancer le benchmark'}</button><button class="btn ghost">Enregistrer sans analyser</button>
+<span class="muted small">Recherche web sur leurs comptes, formats et rythme, puis comparaison avec ${esc(brand.label)}.</span></div></form></section>`;
+  if (!d) return form + (running ? '<p class="muted">Benchmark en cours…</p>' : '');
+  return `${form}<section class="panel"><div class="panel-head"><h2>${icon('chart')}Synthèse</h2><span class="muted small">${esc(new Date(bench.created_at).toLocaleDateString('fr-FR'))}</span></div><p class="lead">${esc(d.synthese)}</p></section>
+<div class="bench-grid">${d.concurrents.map((c) => `<section class="panel"><div class="panel-head"><h2>${esc(c.nom)}</h2><span class="stars" title="Force sur les réseaux">${'★'.repeat(Math.max(0, Math.min(5, c.note)))}${'☆'.repeat(5 - Math.max(0, Math.min(5, c.note)))}</span></div>
+<p class="small"><b>Positionnement :</b> ${esc(c.positionnement)}</p><p class="small"><b>Comptes :</b> ${esc(c.reseaux)}</p><p class="small"><b>Rythme :</b> ${esc(c.frequence)} · <b>Formats :</b> ${esc(c.formats)}</p>
+<h3 class="bench-h">Ce qui marche</h3><ul class="small">${c.ce_qui_marche.map((x) => `<li>${esc(x)}</li>`).join('')}</ul><h3 class="bench-h">Points faibles</h3><ul class="small">${c.points_faibles.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></section>`).join('')}</div>
+<div class="grid two"><section class="panel"><div class="panel-head"><h2>${icon('target')}Opportunités</h2></div><ul class="mini-list plain">${d.opportunites.map((o) => `<li>${prio(o.priorite)}<span class="grow"><b>${esc(o.action)}</b><small>${esc(o.pourquoi)}</small></span></li>`).join('')}</ul></section>
+<section class="panel"><div class="panel-head"><h2>${icon('sparkles')}À tester / à éviter</h2></div><ul class="small">${d.a_tester.map((x) => `<li>${esc(x)}</li>`).join('')}</ul><h3 class="bench-h">À éviter</h3><ul class="small">${d.a_eviter.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></section></div>
+${d.sources?.length ? `<details class="small muted"><summary>${d.sources.length} source(s)</summary><ul>${d.sources.map((u) => `<li><a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a></li>`).join('')}</ul></details>` : ''}`;
+}

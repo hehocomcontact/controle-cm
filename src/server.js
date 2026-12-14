@@ -11,9 +11,9 @@ import { updateScheduledPost, createDraftPost, fetchComments, COMMENT_NETWORKS }
 import { LIB_DIR, storeFile, videoThumb, fileFromUrl, downloadToLibrary, kindOf, isAllowed, describeAsset, proposePosts, generateImage, generateVideo, suggestReplies } from './studio.js';
 import { mediaBody, studioListPage, studioPage, seasonsPage, commentsPage, commentsList, recyclePage } from './views3.js';
 import { generateEditorial, regenerateItem, reviewFeed , checkTexts, applyFixes, shootBrief, generateIdeas } from './editorial.js';
-import { generateStrategy, generateReport, periodStats } from './strategy.js';
+import { generateStrategy, generateReport, periodStats, benchmarkCompetitors } from './strategy.js';
 import { CRITERIA } from './criteria.js';
-import { controlPage, qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel, shootPage, ideasPage } from './views2.js';
+import { controlPage, qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel, shootPage, ideasPage, benchBody } from './views2.js';
 import { FAL_KEY, FAL_MODELS, MEDIA_DIR, planRetouch, falEdit, verifyRetouch } from './retouch.js';
 import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetchPublished } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
@@ -1154,6 +1154,7 @@ app.get('/clients/:blogId', auth, clientGuard, async (req, res, next) => {
   const tab = req.query.tab; const brand = getBrand(req.params.blogId);
   const running = (k) => !!runningJob(k, brand.blog_id);
   if (tab === 'strategie') return renderClient(req, res, { extraBody: strategyBody({ brand, strategy: latestStrategy(brand.blog_id), running: running('strategy') }) });
+  if (tab === 'concurrents') return renderClient(req, res, { extraBody: benchBody({ brand, bench: getBench(brand.blog_id), running: running('bench') }) });
   if (tab === 'feed') {
     const hasInstagram = brandNets(brand).includes('instagram');
     if (hasInstagram && !db.prepare('SELECT 1 FROM feed_cache WHERE blog_id = ?').get(brand.blog_id)) { try { await refreshFeed(brand); } catch (e) { console.error('feed', e.message); } }
@@ -1184,6 +1185,26 @@ app.post('/clients/:blogId/strategy', auth, clientGuard, (req, res) => {
     return { redirect: `/clients/${encodeURIComponent(blogId)}?tab=strategie` };
   });
   res.redirect(`${back(req, 'strategie')}&job=${id}`);
+});
+
+// ---------- Benchmark concurrents ----------
+db.exec('CREATE TABLE IF NOT EXISTS benchmarks (blog_id TEXT PRIMARY KEY, competitors TEXT NOT NULL, data TEXT, created_at TEXT, updated_at TEXT NOT NULL, created_by INTEGER)');
+const getBench = (blogId) => { const r = db.prepare('SELECT * FROM benchmarks WHERE blog_id = ?').get(blogId); return r ? { ...r, competitors: JSON.parse(r.competitors), data: r.data ? JSON.parse(r.data) : null } : null; };
+app.post('/clients/:blogId/concurrents', auth, clientGuard, (req, res) => {
+  const blogId = req.params.blogId; const brand = getBrand(blogId); const uid = req.user.id;
+  const noms = [].concat(req.body.nom || []).map((x) => String(x).trim().slice(0, 120)); const liens = [].concat(req.body.lien || []).map((x) => String(x).trim().slice(0, 300));
+  const competitors = noms.map((nom, i) => ({ nom, lien: /^https?:\/\//.test(liens[i] || '') ? liens[i] : '' })).filter((c) => c.nom).slice(0, 3);
+  if (!competitors.length) { flash(req, 'Indiquez au moins un concurrent.'); return res.redirect(back(req, 'concurrents')); }
+  db.prepare('INSERT INTO benchmarks (blog_id, competitors, updated_at, created_by) VALUES (?, ?, ?, ?) ON CONFLICT(blog_id) DO UPDATE SET competitors = excluded.competitors, updated_at = excluded.updated_at').run(blogId, JSON.stringify(competitors), now(), uid);
+  if (req.query.go !== '1') { flash(req, 'Concurrents enregistrés.'); return res.redirect(back(req, 'concurrents')); }
+  const id = runningJob('bench', blogId)?.id || startJob({ kind: 'bench', label: `Benchmark concurrents · ${brand.label}`, blogId, userId: uid,
+    steps: ['Recherche web : comptes et contenus des concurrents', 'Rédaction du benchmark'] }, async (job) => {
+    const keys = { web: 0, redaction: 1 };
+    const data = await benchmarkCompetitors({ brand, profile: getProfile(blogId), competitors, insight: latestInsight(blogId)?.data || null, step: (k, st, d) => job.set(keys[k], st, d) });
+    db.prepare('UPDATE benchmarks SET data = ?, created_at = ? WHERE blog_id = ?').run(JSON.stringify(data), now(), blogId);
+    return { redirect: `/clients/${encodeURIComponent(blogId)}?tab=concurrents` };
+  });
+  res.redirect(`${back(req, 'concurrents')}&job=${id}`);
 });
 
 app.post('/clients/:blogId/feed/refresh', auth, clientGuard, async (req, res) => {
