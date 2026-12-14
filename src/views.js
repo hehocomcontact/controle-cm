@@ -200,7 +200,23 @@ const feedItem = (f, withPost = true) => `<li class="${f.is_client ? 'client' : 
 ${f.comment ? `<div class="feed-text">${esc(f.comment)}</div>` : ''}
 ${withPost && f.post_id ? `<a class="feed-post" href="/posts/${encodeURIComponent(f.post_id)}">${(() => { const m = JSON.parse(f.post_media || '[]'); return m[0] ? `<img src="${esc(m[0])}" alt="" loading="lazy" onerror="this.remove()">` : ''; })()}<span>${esc((f.post_text || '(post sans texte)').slice(0, 110))}…</span></a>` : ''}</div></li>`;
 
-export function postPage({ user, post, brand, analysis, contestations, log, feedback = [], jobs = [], flash }) {
+const RSTATUS = { propose: ['Proposition', 'gris'], valide: ['Validée', 'vert'], rejete: ['Rejetée', 'rouge'], applique: ['Appliquée dans Metricool', 'bleu'] };
+function retoucheCard(r, post) {
+  const v = JSON.parse(r.verification || '{}'); const pl = JSON.parse(r.plan || '{}');
+  const oldM = JSON.parse(post.media || '[]'); const newM = r.new_media ? JSON.parse(r.new_media) : null;
+  const [sl, sc] = RSTATUS[r.status] || RSTATUS.propose;
+  return `<div class="retouche ${r.status}"><div class="panel-head"><span class="badge ${sc}"><i></i>${sl}</span><span class="muted small">${when(r.created_at)}${r.model ? ` · ${esc(r.model)}` : ''}</span></div>
+${newM ? `<div class="ba"><figure><img src="${esc(oldM[r.image_index] || '')}" alt="" onerror="this.remove()"><figcaption>Avant</figcaption></figure><figure><a href="${esc(newM[r.image_index])}" target="_blank"><img src="${esc(newM[r.image_index])}" alt=""></a><figcaption>Après</figcaption></figure></div>` : ''}
+${r.new_text ? `<div class="ba-text"><div><small>Avant</small><div class="post-text">${esc(post.text || '')}</div></div><div><small>Après</small><div class="post-text new">${esc(r.new_text)}</div></div></div>` : ''}
+${pl.changements?.length ? `<ul class="checks">${pl.changements.map((c) => `<li>${icon('check')}${esc(c)}</li>`).join('')}</ul>` : ''}
+<div class="verif ${v.conforme ? 'ok' : 'ko'}">${icon(v.conforme ? 'check' : 'alert')}<div><b>Vérification IA : ${v.conforme ? 'conforme aux recommandations' : 'à vérifier'}</b><p>${esc(v.verdict || '')}</p>
+${(v.alertes || []).map((x) => `<p class="small">⚠ ${esc(x)}</p>`).join('')}</div></div>
+${r.error ? `<p class="alert error">${esc(r.error)}</p>` : ''}
+<div class="row wrap">${r.status === 'propose' ? `<form method="post" action="/retouches/${r.id}/valider"><button class="btn primary sm">${icon('check')}Je valide la modification</button></form><form method="post" action="/retouches/${r.id}/rejeter"><button class="btn ghost sm">Rejeter</button></form>` : ''}
+${r.status === 'valide' ? `<form method="post" action="/retouches/${r.id}/appliquer" onsubmit="return confirm('Remplacer le texte${newM ? ' et le visuel' : ''} de ce post dans Metricool ?')"><button class="btn primary sm">${icon('send')}Appliquer dans Metricool</button></form><form method="post" action="/retouches/${r.id}/rejeter"><button class="btn ghost sm">Annuler</button></form>` : ''}</div></div>`;
+}
+
+export function postPage({ user, post, brand, analysis, contestations, log, feedback = [], jobs = [], retouches = [], falReady = false, flash }) {
   const media = JSON.parse(post.media || '[]');
   const res = analysis ? JSON.parse(analysis.result) : null;
   const byId = res ? Object.fromEntries(res.criteres.map((c) => [c.id, c])) : {};
@@ -245,8 +261,13 @@ ${res ? `<section class="panel score-panel ${analysis.color}"><div class="score-
 ${res.points_forts?.length ? `<div class="chips">${res.points_forts.map((x) => `<span class="chip vert">${icon('check')}${esc(x)}</span>`).join('')}</div>` : ''}</div></section>
 <section class="panel plan ${plan.length ? '' : 'ready'}"><div class="panel-head"><h2>${plan.length ? `À modifier avant l’envoi · ${plan.length}` : 'Rien à modifier'}</h2>
 ${plan.length ? `<button type="button" class="btn ghost sm" onclick="navigator.clipboard.writeText(this.dataset.t);this.innerHTML='Copié ✓'" data-t="${esc(planText)}">${icon('copy')}Copier</button>` : ''}</div>
-${plan.length ? `<ol class="plan-list">${plan.map((a) => `<li><span class="lvl ${a.niveau}">${a.niveau}</span><div>${a.ou ? `<b>${esc(a.ou)}</b> · ` : ''}${esc(a.action)}</div></li>`).join('')}</ol>` : `<p class="muted">${esc(res.priorite || 'Aucune correction nécessaire.')}</p>`}
+<form method="post" action="/posts/${enc}/retouch" data-busy="Lancement de la retouche…">
+${plan.length ? `<ol class="plan-list">${plan.map((a, i) => `<li><label class="pick"><input type="checkbox" name="points" value="${i}" ${a.niveau !== 'mineur' ? 'checked' : ''}></label><span class="lvl ${a.niveau}">${a.niveau}</span><div>${a.ou ? `<b>${esc(a.ou)}</b> · ` : ''}${esc(a.action)}</div></li>`).join('')}</ol>` : `<p class="muted">${esc(res.priorite || 'Aucune correction nécessaire.')}</p>`}
+<div class="retouch-box"><input name="instruction" placeholder="Consigne en plus (facultatif) : « garder le fond, juste aligner les coussins »">
+<button class="btn primary" ${running ? 'disabled' : ''}>${icon('sparkles')}Corriger avec l’IA</button></div>
+<p class="muted small">Cochez les points à appliquer. Claude réécrit le texte${falReady ? ', fal.ai régénère le visuel avec le modèle le plus adapté' : ' (images : clé fal.ai à configurer)'}, puis l’IA vérifie le résultat. Rien n’est envoyé à Metricool sans votre validation.</p></form>
 ${res.infos_manquantes ? `<div class="hint">${icon('book')}<span>${esc(res.infos_manquantes)} <a href="/clients/${encodeURIComponent(brand.blog_id)}?tab=fiche">Compléter la fiche</a></span></div>` : ''}</section>
+${retouches.length ? `<section class="panel" id="retouches"><div class="panel-head"><h2>${icon('sparkles')}Propositions de l’IA</h2></div>${retouches.map((r) => retoucheCard(r, post)).join('')}</section>` : ''}
 <section class="panel"><div class="panel-head"><h2>Détail des 20 critères</h2><span class="muted small">${when(analysis.created_at)} · ${esc(analysis.model)}</span></div>${groups}
 ${res.skipped?.length ? `<p class="muted small">Non analysé : ${res.skipped.map(esc).join(' ; ')}</p>` : ''}</section>`
   : `<section class="panel">${empty('sparkles', 'Pas encore contrôlé', 'Lancez le contrôle IA : visuel, charte, cohérence avec le client et texte, avec la liste de ce qu’il faut modifier.')}</section>`}

@@ -4,6 +4,8 @@ import cookieSession from 'cookie-session';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import { db, now } from './db.js';
+import { updateScheduledPost } from './metricool.js';
+import { FAL_KEY, FAL_MODELS, MEDIA_DIR, planRetouch, falEdit, verifyRetouch } from './retouch.js';
 import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetchPublished } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
 import { researchProfile, learnHistory, learnFromFeedback } from './insights.js';
@@ -16,6 +18,7 @@ app.set('trust proxy', 1);
 app.use(express.urlencoded({ extended: false }));
 app.use((req, res, next) => { req.body ??= {}; next(); });
 app.use(express.static(new URL('../public', import.meta.url).pathname));
+app.use('/media', express.static(MEDIA_DIR, { maxAge: '30d', fallthrough: false }));
 app.use(cookieSession({
   name: 'control_session',
   secret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
@@ -218,6 +221,87 @@ app.get('/posts', auth, (req, res) => {
   res.send(dashboard({ user: req.user, posts, brands, brandFilter, clientFilter: cs, view, period, o, range, q: req.query.q || '', counts, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash }));
 });
 
+// ---------- Retouche IA (texte + image fal.ai) ----------
+db.exec(`CREATE TABLE IF NOT EXISTS retouches (
+  id INTEGER PRIMARY KEY, post_id TEXT NOT NULL, analysis_id INTEGER, created_at TEXT NOT NULL, created_by INTEGER,
+  points TEXT, instruction TEXT, plan TEXT, new_text TEXT, new_media TEXT, image_index INTEGER, model TEXT,
+  verification TEXT, status TEXT NOT NULL DEFAULT 'propose', applied_at TEXT, applied_by INTEGER, error TEXT
+)`);
+const APP_URL = (process.env.APP_URL || 'https://control.hehocom.fr').replace(/\/$/, '');
+const postGuard = (req, res) => { const p = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id); if (!p || !canSee(req.user, p.blog_id)) { res.status(404).send('Post introuvable'); return null; } return p; };
+
+app.post('/posts/:id/retouch', auth, (req, res) => {
+  const post = postGuard(req, res); if (!post) return;
+  const a = db.prepare('SELECT * FROM analyses WHERE post_id = ? ORDER BY id DESC LIMIT 1').get(post.id);
+  const plan = a ? JSON.parse(a.result).plan_action || [] : [];
+  const points = [].concat(req.body.points || []).map(Number).filter((i) => plan[i]).map((i) => plan[i]);
+  const instruction = String(req.body.instruction || '').trim().slice(0, 1000);
+  if (!points.length && !instruction) { flash(req, 'Cochez au moins un point ou écrivez une consigne.'); return res.redirect(`/posts/${encodeURIComponent(post.id)}`); }
+  const media = JSON.parse(post.media || '[]');
+  const brand = getBrand(post.blog_id);
+  const uid = req.user.id;
+  const id = startJob({ kind: 'retouch', label: `Retouche IA · ${brand.label}`, blogId: post.blog_id, postId: post.id, userId: uid,
+    steps: ['Préparation des corrections (Claude)', 'Nouveau visuel (fal.ai)', 'Vérification IA du résultat'], units: 1 }, async (job) => {
+    job.start(0);
+    const profile = getProfile(post.blog_id);
+    const ptext = Object.entries(profile).filter(([, v]) => String(v || '').trim()).map(([k, v]) => `${PROFILE_FIELDS.find(([f]) => f === k)?.[1] || k} : ${v}`).join('\n');
+    const pl = await planRetouch({ post, brand, profileText: ptext, learnings: activeLearnings(post.blog_id).slice(0, 30), points, instruction, media });
+    job.done(0, [pl.modifier_texte && 'texte réécrit', pl.modifier_image && `image → ${FAL_MODELS[pl.modele]?.label}`].filter(Boolean).join(' · ') || 'rien à modifier');
+    let newMedia = null, model = null;
+    const idx = Math.max(0, Math.min(media.length - 1, pl.image_index || 0));
+    if (pl.modifier_image && media.length) {
+      if (!FAL_KEY) job.skip(1, 'clé fal.ai absente');
+      else {
+        job.start(1, FAL_MODELS[pl.modele]?.label);
+        const out = await falEdit(pl.modele, pl.prompt_image, media[idx], (d) => job.start(1, `${FAL_MODELS[pl.modele]?.label} · ${d}`));
+        newMedia = media.map((m, i) => (i === idx ? out.url : m)); model = out.model;
+        job.done(1, out.model);
+      }
+    } else job.skip(1, 'pas de changement d’image');
+    job.start(2);
+    const v = await verifyRetouch({ points, instruction, oldText: post.text, newText: pl.modifier_texte ? pl.nouveau_texte : '', oldImage: newMedia ? media[idx] : null, newImageAbs: newMedia ? newMedia[idx] : null });
+    job.done(2, v.conforme ? 'conforme' : 'à vérifier');
+    db.prepare(`INSERT INTO retouches (post_id, analysis_id, created_at, created_by, points, instruction, plan, new_text, new_media, image_index, model, verification)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(post.id, a?.id || null, now(), uid, JSON.stringify(points), instruction, JSON.stringify(pl),
+      pl.modifier_texte ? pl.nouveau_texte : null, newMedia ? JSON.stringify(newMedia) : null, idx, model, JSON.stringify(v));
+    return { message: v.verdict, redirect: `/posts/${encodeURIComponent(post.id)}#retouches` };
+  });
+  res.redirect(`/posts/${encodeURIComponent(post.id)}?job=${id}`);
+});
+
+app.post('/retouches/:rid/:action', auth, async (req, res) => {
+  const r = db.prepare('SELECT * FROM retouches WHERE id = ?').get(req.params.rid);
+  const post = r && db.prepare('SELECT * FROM posts WHERE id = ?').get(r.post_id);
+  if (!post || !canSee(req.user, post.blog_id)) return res.status(404).send('Introuvable');
+  const back = `/posts/${encodeURIComponent(post.id)}#retouches`;
+  const act = req.params.action;
+  if (act === 'valider') db.prepare("UPDATE retouches SET status = 'valide' WHERE id = ?").run(r.id);
+  else if (act === 'rejeter') db.prepare("UPDATE retouches SET status = 'rejete' WHERE id = ?").run(r.id);
+  else if (act === 'appliquer') {
+    if (r.status !== 'valide') { flash(req, 'Validez d’abord la proposition.'); return res.redirect(back); }
+    try {
+      const raw = JSON.parse(post.raw || '{}');
+      if (!raw.id) throw new Error('Données Metricool du post introuvables, resynchronisez.');
+      if (r.new_text) raw.text = r.new_text;
+      if (r.new_media) {
+        const urls = JSON.parse(r.new_media).map((u) => (u.startsWith('/media/') ? APP_URL + u : u));
+        const list = raw.media || [];
+        raw.media = urls.map((u, i) => (typeof list[i] === 'object' && list[i] ? { ...list[i], url: u, mediaUrl: u, originalUrl: u, thumbnailUrl: u } : u));
+      }
+      await updateScheduledPost(post.blog_id, raw);
+      db.prepare("UPDATE retouches SET status = 'applique', applied_at = ?, applied_by = ? WHERE id = ?").run(now(), req.user.id, r.id);
+      if (r.new_text) db.prepare('UPDATE posts SET text = ? WHERE id = ?').run(r.new_text, post.id);
+      if (r.new_media) db.prepare('UPDATE posts SET media = ? WHERE id = ?').run(r.new_media.replace(/"\/media\//g, `"${APP_URL}/media/`), post.id);
+      db.prepare('INSERT INTO status_log (post_id, user_id, status, comment, created_at) VALUES (?, ?, ?, ?, ?)').run(post.id, req.user.id, post.status, 'Retouche IA appliquée dans Metricool', now());
+      flash(req, DEMO ? 'Mode démo : rien n’a été envoyé à Metricool.' : 'Post mis à jour dans Metricool. Relancez le contrôle pour vérifier.');
+    } catch (e) {
+      db.prepare('UPDATE retouches SET error = ? WHERE id = ?').run(e.message.slice(0, 400), r.id);
+      flash(req, `Échec de la mise à jour Metricool : ${e.message.slice(0, 200)}`);
+    }
+  }
+  res.redirect(back);
+});
+
 // ---------- Lynx : assistant IA ----------
 db.exec(`CREATE TABLE IF NOT EXISTS lynx_convs (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT, messages TEXT NOT NULL DEFAULT '[]',
@@ -417,7 +501,7 @@ app.get('/posts/:id', auth, (req, res) => {
   const log = db.prepare('SELECT l.*, u.name AS user_name FROM status_log l LEFT JOIN users u ON u.id = l.user_id WHERE post_id = ? ORDER BY l.id DESC').all(post.id);
   const feedback = db.prepare('SELECT * FROM feedback WHERE post_id = ? ORDER BY created_at').all(post.id);
   const jobs = recentJobs({ postId: post.id });
-  res.send(postPage({ user: req.user, post, brand, analysis, contestations, log, feedback, jobs, flash: res.locals.flash }));
+  res.send(postPage({ retouches: db.prepare('SELECT * FROM retouches WHERE post_id = ? ORDER BY id DESC LIMIT 5').all(post.id), falReady: !!FAL_KEY, user: req.user, post, brand, analysis, contestations, log, feedback, jobs, flash: res.locals.flash }));
 });
 
 app.post('/posts/:id/analyze', auth, (req, res) => {

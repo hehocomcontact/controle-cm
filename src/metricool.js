@@ -241,3 +241,19 @@ const DEMO_POSTS = [
     text: "Vos séminaires au bord du Rhône : 6 salles modulables, lumière naturelle et cuisine maison. Contactez notre équipe événementiel.",
     media: ['https://images.unsplash.com/photo-1497366216548-37526070297c?w=1200'] },
 ];
+
+/**
+ * Met à jour un post planifié dans Metricool (PUT /v2/scheduler/posts/{id}).
+ * `raw` est l'objet complet renvoyé par Metricool, avec seulement les champs modifiés changés.
+ */
+export async function updateScheduledPost(blogId, raw) {
+  if (DEMO) return { demo: true };
+  const url = new URL(`${BASE}/v2/scheduler/posts/${raw.id}`);
+  url.searchParams.set('blogId', blogId);
+  url.searchParams.set('userId', USER_ID);
+  url.searchParams.set('integrationSource', 'control-cm');
+  const res = await fetch(url, { method: 'PUT', headers: { 'X-Mc-Auth': TOKEN, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(raw) });
+  const body = await res.text();
+  if (!res.ok) throw new Error(`Metricool : HTTP ${res.status} ${body.slice(0, 300)}`);
+  try { return JSON.parse(body); } catch { return { ok: true }; }
+}
