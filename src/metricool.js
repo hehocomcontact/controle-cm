@@ -105,11 +105,22 @@ const upsertPost = db.prepare(`INSERT INTO posts (id, blog_id, publication_date,
     status = CASE WHEN posts.text <> excluded.text OR posts.media <> excluded.media
                   THEN 'a_controler' ELSE posts.status END`);
 
+// Metricool renvoie les réseaux connectés sous la forme { instagramData: {...}, facebookData: {...} } :
+// on garde des noms simples (instagram, facebook…), ceux qu'attendent les endpoints d'analytics.
+const NET_KEYS = { linkedinData: 'linkedin', linkedinCompany: 'linkedin', gbpData: 'gmb', gmbData: 'gmb', webData: 'web' };
+export function cleanNetworks(list) {
+  return [...new Set((list || []).map((k) => NET_KEYS[k] || String(k).replace(/Data$/, '')).filter(Boolean))];
+}
+// Remet d'aplomb les marques déjà enregistrées avec les anciens noms (instagramData…).
+for (const b of db.prepare("SELECT blog_id, networks FROM brands WHERE networks LIKE '%Data%'").all()) {
+  db.prepare('UPDATE brands SET networks = ? WHERE blog_id = ?').run(JSON.stringify(cleanNetworks(JSON.parse(b.networks || '[]'))), b.blog_id);
+}
+
 export async function syncBrands() {
   const t = now();
   const brands = DEMO ? DEMO_BRANDS : (await mc('/v2/settings/brands')).data.map((b) => ({
     blog_id: String(b.id), label: b.label, timezone: b.timezone || 'Europe/Paris',
-    networks: JSON.stringify(Object.keys(b.networksData || {})),
+    networks: JSON.stringify(cleanNetworks(Object.keys(b.networksData || {}))),
   }));
   for (const b of brands) upsertBrand.run({ ...b, synced_at: t });
   // Passage en mode réel : on retire les marques et posts de démonstration.
@@ -194,7 +205,7 @@ export async function fetchPublished(brand, months, onNetwork = () => {}) {
   if (DEMO) return { posts: demoPublished(brand, months), errors: [] };
   const to = new Date(); const from = new Date(Date.now() - months * 30.5 * 864e5);
   const d = (x) => x.toISOString().slice(0, 10);
-  const networks = JSON.parse(brand.networks || '[]').filter((n) => ANALYTICS[n]);
+  const networks = cleanNetworks(JSON.parse(brand.networks || '[]')).filter((n) => ANALYTICS[n]);
   const posts = [], errors = [];
   for (const net of networks) {
     for (const type of ANALYTICS[net]) {
