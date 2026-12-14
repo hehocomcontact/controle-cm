@@ -235,10 +235,15 @@ function controlIssues(user, { scope, days = 14 } = {}) {
     const res = JSON.parse(r.result || '{}');
     // Story : pas de légende publiée, donc un texte vide ou court n'est pas une erreur ; seuls le visuel et les vraies fautes comptent.
     const story = r.format === 'story'; const noText = String(r.text || '').trim().length < 3;
+    // Post sans légende : un seul point « légende à rédiger » au lieu de 4 (CTA, hashtags, objectif, orthographe…).
+    if (!story && noText) add('texte', 3, 'Légende pas encore rédigée', 'Rédiger la légende (message, appel à l’action, hashtags)', '', 'legende');
     for (const c of res.criteres || []) {
       if (c.status !== 'pas_bon' && c.status !== 'ameliorer') continue;
       const cat = CTRL_CAT[c.id] || 'texte';
-      if (story && (cat === 'texte' || (cat === 'faute' && noText) || /légende|texte (du post )?(est )?vide/i.test(c.explication || ''))) continue;
+      const why = c.explication || '';
+      if ((story || noText) && (cat === 'texte' || (cat === 'faute' && c.id === 'T1') || /légende|texte (du post )?(est )?vide/i.test(why))) continue;
+      // Une info absente de la fiche client n'est pas une erreur du post (on complète la fiche, pas le post).
+      if (c.status === 'ameliorer' && /(n'est|ne sont) pas (définie?s?|précisée?s?|renseignée?s?) dans la fiche|la fiche ne (précise|définit|mentionne)|aucune cible n'est définie/i.test(why.replace(/’/g, "'"))) continue;
       const base = c.status === 'pas_bon' ? (crit[c.id]?.blocking ? 3 : 2) : (cat === 'faute' ? 2 : 0);
       add(cat, base, c.explication || crit[c.id]?.label || '', c.correction || '', crit[c.id]?.label || c.id, c.id);
     }
@@ -284,7 +289,7 @@ app.get('/controle', auth, (req, res) => {
   const data = controlIssues(req.user, { scope: req.query.qui, days });
   const cat = ['faute', 'image', 'texte', 'client', 'non'].includes(req.query.cat) ? req.query.cat : '';
   const fmt = ['post', 'carrousel', 'reel', 'story'].includes(req.query.fmt) ? req.query.fmt : '';
-  const niv = ['urgent', 'haute', 'normale'].includes(req.query.niv) ? req.query.niv : '';
+  const niv = ['urgent', 'haute', 'normale', 'tout'].includes(req.query.niv) ? req.query.niv : '';
   res.send(controlPage({ user: req.user, ...data, cat, days, fmt, niv, scope: data.all ? 'tout' : 'moi', flash: res.locals.flash }));
 });
 

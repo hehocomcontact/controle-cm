@@ -42,14 +42,16 @@ const FMT = { post: 'Posts', carrousel: 'Carrousels', reel: 'Reels', story: 'Sto
 export function controlPage({ user, items: all, hasMine, posts, cat, days, scope, fmt = '', niv = '', flash }) {
   const q = (o) => '/controle?' + new URLSearchParams(Object.fromEntries(Object.entries({ qui: scope, jours: days, cat, fmt, niv, ...o }).filter(([, v]) => v !== '' && v != null))).toString();
   const byFmt = fmt ? all.filter((i) => i.p.format === fmt) : all;
-  const items = niv ? byFmt.filter((i) => i.level === niv) : byFmt;
+  // Par défaut : seulement les points prioritaires (urgent + haute) ; les simples suggestions sont à part.
+  const items = niv === 'tout' ? byFmt : niv ? byFmt.filter((i) => i.level === niv) : byFmt.filter((i) => i.level !== 'normale');
+  const nSug = byFmt.filter((i) => i.level === 'normale').length;
   const count = (k) => items.filter((i) => i.cat === k).length;
   const shown = cat ? items.filter((i) => i.cat === cat) : items;
   const urgent = byFmt.filter((i) => i.level === 'urgent').length;
   const tabs = `<div class="ctrl-tabs"><a href="${q({ cat: '' })}" class="${cat ? '' : 'on'}">Tout <b>${items.length}</b></a>${Object.entries(CTRL).map(([k, [l]]) => `<a href="${q({ cat: k })}" class="${cat === k ? 'on' : ''}">${l} <b>${count(k)}</b></a>`).join('')}</div>`;
   const fc = (k) => all.filter((i) => i.p.format === k).length;
   const opts = `<div class="ctrl-opts"><div class="seg"><a href="${q({ fmt: '' })}" class="${fmt ? '' : 'on'}">Tous formats</a>${Object.entries(FMT).map(([k, l]) => `<a href="${q({ fmt: k })}" class="${fmt === k ? 'on' : ''}">${l} ${fc(k)}</a>`).join('')}</div>
-<div class="seg"><a href="${q({ niv: '' })}" class="${niv ? '' : 'on'}">Toutes priorités</a>${Object.entries(LEVEL).map(([k, [l]]) => `<a href="${q({ niv: k })}" class="${niv === k ? 'on' : ''}">${l}</a>`).join('')}</div>
+<div class="seg"><a href="${q({ niv: '' })}" class="${niv ? '' : 'on'}">À traiter</a><a href="${q({ niv: 'urgent' })}" class="${niv === 'urgent' ? 'on' : ''}">Urgent</a><a href="${q({ niv: 'normale' })}" class="${niv === 'normale' ? 'on' : ''}">Suggestions ${nSug}</a><a href="${q({ niv: 'tout' })}" class="${niv === 'tout' ? 'on' : ''}">Tout</a></div>
 ${hasMine ? `<div class="seg"><a href="${q({ qui: 'moi' })}" class="${scope === 'moi' ? 'on' : ''}">Mes posts</a><a href="${q({ qui: 'tout' })}" class="${scope === 'tout' ? 'on' : ''}">Toute l’agence</a></div>` : ''}
 <div class="seg">${[7, 14, 30].map((d) => `<a href="${q({ jours: d })}" class="${days === d ? 'on' : ''}">${d} j</a>`).join('')}</div></div>`;
   const backUrl = q({});
@@ -62,7 +64,7 @@ ${hasMine ? `<div class="seg"><a href="${q({ qui: 'moi' })}" class="${scope === 
 ${it.fix ? `<div class="ctrl-fix">${icon('pen')}${esc(String(it.fix).slice(0, 260))}</div>` : ''}</div>${icon('right')}</a>
 <div class="ctrl-act">${it.cat === 'faute' && fixOf(it) ? `<form method="post" action="/controle/corriger" data-busy="Correction…" onsubmit="return confirm('Corriger ce texte directement dans Metricool ?')">${hid(it)}<input type="hidden" name="fix" value="${esc(fixOf(it))}"><button class="btn sm primary">${icon('check')}Corriger dans Metricool</button></form>` : ''}
 ${it.cat !== 'non' ? `<form method="post" action="/controle/marquer">${hid(it)}<input type="hidden" name="action" value="corrige"><button class="btn sm">Corrigé</button></form><form method="post" action="/controle/marquer">${hid(it)}<input type="hidden" name="action" value="ignore"><button class="btn sm ghost">Ignorer</button></form>` : ''}</div></li>`; };
-  return layout('Contrôle', user, `${pageHead('Contrôle', `${posts} post(s) à venir sur ${days} jours · ${items.length} point(s) à reprendre${urgent ? `, dont <b class="txt-rouge">${urgent} urgent(s)</b>` : ''}. Le plus important est en haut.`,
+  return layout('Contrôle', user, `${pageHead('Contrôle', `${posts} post(s) à venir sur ${days} jours · ${items.length} point(s) ${niv === 'normale' ? 'de suggestion' : 'à reprendre'}${urgent ? `, dont <b class="txt-rouge">${urgent} urgent(s)</b>` : ''}. Le plus important est en haut.`,
   `<form method="post" action="/analyze-pending" data-busy="Lancement…"><input type="hidden" name="back" value="/controle"><button class="btn primary">${icon('sparkles')}Contrôler les posts non contrôlés</button></form>`)}
 <section class="panel">${opts}${tabs}
 ${shown.length ? `<ul class="ctrl-list">${shown.slice(0, 200).map(row).join('')}</ul>` : empty('check', 'Rien à reprendre', cat ? 'Aucun point de ce type sur la période.' : 'Tous les posts à venir sont contrôlés, sans point à reprendre.')}
