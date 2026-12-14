@@ -298,22 +298,22 @@ export async function fetchComments(brand, network) {
       { ext_id: `demo-c3-${brand.blog_id}`, network, author: 'client.mecontent', text: 'Service très long samedi, 45 min pour un plat…', created: new Date(Date.now() - 9000e3).toISOString(), post_text: 'Nouvelle carte d’hiver…', post_url: null },
     ];
   }
-  const res = await mc('/v2/inbox/post-comments', { blogId: brand.blog_id, network });
-  const list = Array.isArray(res) ? res : res.data || res.comments || [];
+  // L'Inbox Metricool attend « provider » en majuscules et renvoie des fils : { id, status, creationDate, participants, root:{ text, element:{ text, link }, properties:{ permalink } } }.
+  const provider = { tiktok: 'TIKTOKBUSINESS' }[network] || network.toUpperCase();
+  const res = await mc('/v2/inbox/post-comments', { blogId: brand.blog_id, provider });
+  const list = Array.isArray(res) ? res : res.data || [];
   const out = [];
-  const flat = (c, post) => {
-    const text = decode(pick(c, ['text', 'message', 'content', 'comment']) || '');
-    const id = pick(c, ['id', 'commentId', 'uuid']);
-    if (text && id != null) out.push({ ext_id: `${network}-${id}`, network, text,
-      author: String(pick(c, ['author.name', 'author.username', 'from.name', 'from.username', 'userName', 'username', 'author']) || '').slice(0, 80),
-      created: String(pick(c, ['created.dateTime', 'date.dateTime', 'createdAt', 'created', 'date', 'timestamp']) || ''),
-      post_text: decode((post ? pick(post, ['text', 'caption', 'message', 'content']) : pick(c, ['post.text', 'postText', 'postCaption'])) || '').slice(0, 300),
-      post_url: post ? pick(post, ['url', 'permalink', 'link', 'postUrl']) : pick(c, ['post.url', 'postUrl', 'permalink']) });
-    for (const r of c.replies || c.comments || []) if (r !== c) flat(r, post || c);
-  };
-  for (const item of list) {
-    if (Array.isArray(item.comments)) for (const c of item.comments) flat(c, item);
-    else flat(item, item.post || null);
+  for (const t of list) {
+    const root = t.root || {};
+    const text = decode(root.text || pick(t, ['text', 'message']) || '');
+    const id = t.id || root.id;
+    if (!text || id == null) continue;
+    out.push({ ext_id: `${network}-${id}`, network, text,
+      author: String(t.participants?.[0]?.name || root.owner || '').slice(0, 80),
+      created: String(t.creationDate || root.creationDate || ''),
+      post_text: decode(root.element?.text || '').slice(0, 300),
+      post_url: root.properties?.permalink || root.element?.link || null,
+      status: t.status || '' });
   }
   return out;
 }

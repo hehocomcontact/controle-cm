@@ -1394,7 +1394,7 @@ async function syncComments(brand, rep = () => {}) {
   let added = 0; const errors = [];
   const ins = db.prepare(`INSERT OR IGNORE INTO comments (blog_id, network, ext_id, author, text, created, post_text, post_url, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   for (const n of nets) {
-    try { const list = await fetchComments(brand, n); for (const c of list) added += ins.run(brand.blog_id, n, c.ext_id, c.author, c.text, c.created, c.post_text, c.post_url, now()).changes; rep(`${n} : ${list.length}`); }
+    try { const list = (await fetchComments(brand, n)).filter((c) => c.status !== 'RESOLVED'); for (const c of list) added += ins.run(brand.blog_id, n, c.ext_id, c.author, c.text, c.created, c.post_text, c.post_url, now()).changes; rep(`${n} : ${list.length}`); }
     catch (e) { errors.push(`${n} : ${e.message.slice(0, 80)}`); }
   }
   const todo = db.prepare("SELECT * FROM comments WHERE blog_id = ? AND categorie IS NULL ORDER BY id DESC LIMIT 60").all(brand.blog_id);
