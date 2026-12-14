@@ -10,10 +10,10 @@ import { db, now } from './db.js';
 import { updateScheduledPost, createDraftPost, fetchComments, COMMENT_NETWORKS } from './metricool.js';
 import { LIB_DIR, storeFile, videoThumb, fileFromUrl, downloadToLibrary, kindOf, isAllowed, describeAsset, proposePosts, generateImage, generateVideo, suggestReplies } from './studio.js';
 import { mediaBody, studioListPage, studioPage, seasonsPage, commentsPage, commentsList } from './views3.js';
-import { generateEditorial, regenerateItem, reviewFeed , checkTexts, applyFixes } from './editorial.js';
+import { generateEditorial, regenerateItem, reviewFeed , checkTexts, applyFixes, shootBrief } from './editorial.js';
 import { generateStrategy, generateReport, periodStats } from './strategy.js';
 import { CRITERIA } from './criteria.js';
-import { controlPage, qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel } from './views2.js';
+import { controlPage, qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel, shootPage } from './views2.js';
 import { FAL_KEY, FAL_MODELS, MEDIA_DIR, planRetouch, falEdit, verifyRetouch } from './retouch.js';
 import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetchPublished } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
@@ -1042,6 +1042,23 @@ app.post('/editorial/:id/verifier', auth, planGuard, (req, res) => {
     savePlan(fresh); return { redirect: `/editorial/${plan.id}` };
   });
   res.redirect(`/editorial/${plan.id}?job=${jid}`);
+});
+app.get('/editorial/:id/tournage', auth, planGuard, (req, res) => {
+  const plan = req.plan;
+  res.send(shootPage({ user: req.user, plan, brand: getBrand(plan.blog_id), flash: res.locals.flash, jobs: recentJobs({ blogIds: [plan.blog_id], kinds: ['shoot'] }).filter((j) => j.post_id === `plan-${plan.id}`) }));
+});
+app.post('/editorial/:id/tournage', auth, planGuard, (req, res) => {
+  const plan = req.plan; const brand = getBrand(plan.blog_id);
+  const posts = plan.data.posts.filter((p) => p.statut !== 'ecarte' && String(p.brief_visuel || '').trim());
+  if (!posts.length) { flash(req, 'Aucun brief visuel dans ce planning.'); return res.redirect(`/editorial/${plan.id}/tournage`); }
+  const jid = startJob({ kind: 'shoot', label: `Brief de tournage · ${brand.label}`, blogId: plan.blog_id, postId: `plan-${plan.id}`, userId: req.user.id, steps: ['Regroupement des visuels en séances'] }, async (job) => {
+    job.start(0);
+    const t = await shootBrief({ brand, profile: getProfile(plan.blog_id), posts });
+    const fresh = getPlan(plan.id); fresh.data.tournage = { ...t, created_at: now() }; savePlan(fresh);
+    job.done(0, `${t.seances.length} séance(s), ${t.seances.reduce((n, s) => n + s.plans.length, 0)} plans`);
+    return { redirect: `/editorial/${plan.id}/tournage` };
+  });
+  res.redirect(`/editorial/${plan.id}/tournage?job=${jid}`);
 });
 app.post('/editorial/:id/items/:item', auth, planGuard, async (req, res) => {
   const plan = req.plan; const item = plan.data.posts.find((p) => p.id === Number(req.params.item));

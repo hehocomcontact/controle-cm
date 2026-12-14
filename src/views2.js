@@ -121,7 +121,7 @@ export function editorialPage({ user, plan, brand, jobs, flash }) {
   const sendable = d.posts.filter((p) => p.statut !== 'ecarte' && p.statut !== 'envoye').length;
   return layout(`Planning ${brand.label}`, user, `<a class="back" href="/editorial">${icon('left')}Plannings</a>
 ${pageHead(`${esc(brand.label)} · ${monthLabel(plan.month)}`, `${d.posts.length} posts proposés · ${counts.garde} retenus · ${counts.envoye} dans Metricool`,
-  `<form method="post" action="/editorial/${plan.id}/verifier" data-busy="Vérification…"><button class="btn">${icon('check')}Vérifier les textes</button></form><a class="btn ghost" href="/editorial/${plan.id}/export.md">${icon('download')}Export</a>`)}
+  `<form method="post" action="/editorial/${plan.id}/verifier" data-busy="Vérification…"><button class="btn">${icon('check')}Vérifier les textes</button></form><a class="btn" href="/editorial/${plan.id}/tournage">${icon('image')}Brief de tournage</a><a class="btn ghost" href="/editorial/${plan.id}/export.md">${icon('download')}Export</a>`)}
 ${jobsPanel(jobs)}
 <div class="grid main-side">
 <section class="panel"><div class="panel-head"><h2>${icon('target')}Stratégie du mois</h2></div><p class="lead">${esc(d.strategie)}</p>
@@ -337,3 +337,21 @@ ${flash ? `<div class="flash">${icon('check')}<span>${esc(flash)}</span></div>` 
 
 export const portalReportPage = ({ report, brand, token }) => publicShell(`Rapport ${brand.label}`, `<a class="back" href="/espace/${token}?tab=rapports">${icon('left')}Retour</a><div class="panel">${reportBody({ report, brand })}</div>`);
 export const portalGone = () => publicShell('Lien expiré', `<div class="panel">${empty('link', 'Lien invalide ou expiré', 'Demandez un nouveau lien à votre community manager.')}</div>`);
+
+// ---------------------------------------------------------------------------
+// Brief de tournage (imprimable)
+export function shootPage({ user, plan, brand, jobs, flash }) {
+  const t = plan.data.tournage; const byId = Object.fromEntries(plan.data.posts.map((p) => [String(p.id), p]));
+  const gen = `<form method="post" action="/editorial/${plan.id}/tournage" data-busy="Préparation…"><button class="btn${t ? '' : ' primary'}">${icon(t ? 'refresh' : 'sparkles')}${t ? 'Régénérer' : 'Préparer le brief'}</button></form>`;
+  const body = !t ? empty('Pas encore de brief', 'L’IA regroupe les visuels du planning en séances de prise de vue : lieux, plans à ramener, cadrage, matériel.') : `
+<section class="panel shoot"><p class="lead">${esc(t.resume)}</p>
+<div class="grid two"><div><h3>Matériel</h3><ul>${t.materiel.map((m) => `<li>${esc(m)}</li>`).join('')}</ul></div><div><h3>À éviter</h3><ul>${t.a_eviter.map((m) => `<li>${esc(m)}</li>`).join('')}</ul></div></div></section>
+${t.seances.map((s, i) => `<section class="panel shoot"><div class="panel-head"><h2>${i + 1}. ${esc(s.titre)}</h2><span class="muted">${esc(s.lieu)} · ${esc(s.moment)} · ${esc(s.duree)}</span></div>
+<table class="table shoot-table"><thead><tr><th class="ck"></th><th>Plan</th><th>Cadrage</th><th>Format</th><th>Pour</th></tr></thead><tbody>
+${s.plans.map((p) => `<tr><td class="ck">☐</td><td><b>${esc(p.plan)}</b>${p.notes ? `<small class="muted">${esc(p.notes)}</small>` : ''}</td><td>${esc(p.cadrage)}</td><td>${esc(p.format)}</td>
+<td>${p.refs.map((r) => byId[r]).filter(Boolean).map((x) => `<span class="chip">${esc(x.date.slice(8, 10))}/${esc(x.date.slice(5, 7))} ${esc(x.titre).slice(0, 40)}</span>`).join(' ')}</td></tr>`).join('')}</tbody></table></section>`).join('')}`;
+  return layout(`Brief de tournage ${brand.label}`, user, `<a class="back" href="/editorial/${plan.id}">${icon('left')}Planning</a>
+${pageHead(`Brief de tournage · ${esc(brand.label)}`, `${monthLabel(plan.month)} · ${plan.data.posts.filter((p) => p.statut !== 'ecarte').length} visuels à produire`,
+  `${t ? `<button class="btn" type="button" onclick="window.print()">${icon('download')}Imprimer / PDF</button>` : ''}${gen}`)}
+${jobsPanel(jobs)}${body}`, flash, 'editorial');
+}

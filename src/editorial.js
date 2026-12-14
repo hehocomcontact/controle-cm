@@ -233,3 +233,40 @@ export function applyFixes(texte, fautes = []) {
   for (const f of fautes) if (f.avant && out.includes(f.avant)) out = out.split(f.avant).join(f.apres);
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Brief de tournage : regroupe les briefs visuels du mois en séances de prise de vue.
+const SHOOT_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['resume', 'materiel', 'seances', 'a_eviter'],
+  properties: {
+    resume: { type: 'string', description: 'Deux phrases : ce qu’il faut ramener du tournage et dans quel style' },
+    materiel: { type: 'array', items: { type: 'string' }, description: 'Matériel, accessoires, tenues, produits à prévoir' },
+    seances: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['titre', 'lieu', 'moment', 'duree', 'plans'],
+      properties: {
+        titre: { type: 'string' }, lieu: { type: 'string' }, moment: { type: 'string', description: 'Moment idéal (lumière, affluence)' }, duree: { type: 'string' },
+        plans: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['refs', 'plan', 'cadrage', 'format', 'notes'],
+          properties: { refs: { type: 'array', items: { type: 'string' }, description: 'Identifiants des posts du planning servis par ce plan' }, plan: { type: 'string', description: 'Ce qu’on filme ou photographie' },
+            cadrage: { type: 'string' }, format: { type: 'string', description: 'photo, vidéo verticale 9:16, carré 1:1, 4:5…' }, notes: { type: 'string' } } } },
+      } } },
+    a_eviter: { type: 'array', items: { type: 'string' } },
+  },
+};
+export async function shootBrief({ brand, profile, posts }) {
+  if (AI_DEMO) {
+    const byFormat = {};
+    for (const p of posts) (byFormat[['reel', 'video', 'story'].includes(p.format) ? 'Vidéo' : 'Photo'] ||= []).push(p);
+    return { resume: 'Mode démo : brief fictif regroupant les visuels du mois par type de prise de vue.', materiel: ['Smartphone récent ou hybride', 'Stabilisateur', 'Réflecteur'],
+      seances: Object.entries(byFormat).map(([k, l]) => ({ titre: `Séance ${k.toLowerCase()}`, lieu: 'Sur place', moment: 'Fin de matinée, lumière naturelle', duree: `${30 + l.length * 10} min`,
+        plans: l.map((p) => ({ refs: [String(p.id)], plan: p.titre, cadrage: 'Plan moyen', format: k === 'Vidéo' ? 'vidéo verticale 9:16' : 'photo 4:5', notes: p.brief_visuel })) })),
+      a_eviter: ['Contre-jour', 'Arrière-plan encombré'] };
+  }
+  const fiche = ['identite', 'ton', 'visuel', 'interdits'].map((k) => (profile?.[k] ? `- ${k} : ${profile[k]}` : '')).filter(Boolean).join('\n') || '(fiche vide)';
+  const r = await call({
+    model: MODEL, max_tokens: 12000,
+    system: "Tu es directeur de production photo/vidéo pour une agence de community management. À partir des posts prévus ce mois-ci et de leur brief visuel, prépare un brief de tournage concret pour le CM ou le photographe : regroupe les prises de vue en séances (par lieu et moment), liste les plans à ramener avec cadrage et format, le matériel et ce qu'il faut éviter. Un même plan peut servir plusieurs posts. Sois bref et actionnable. En français.",
+    output_config: { effort: 'low', format: betaJSONSchemaOutputFormat(SHOOT_SCHEMA) },
+    messages: [{ role: 'user', content: `CLIENT : ${brand.label}\nFICHE :\n${fiche}\n\nPOSTS DU MOIS :\n${posts.map((p) => `- id=${p.id} · ${p.date} · ${p.reseau} · ${p.format} · ${p.titre}\n  Visuel : ${p.brief_visuel}`).join('\n')}` }],
+  }, true);
+  check(r);
+  return r.parsed_output;
+}
