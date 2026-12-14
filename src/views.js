@@ -16,6 +16,7 @@ export const PROFILE_FIELDS = [
   ['mentions', 'Mentions obligatoires', 'Légal, allergènes, alcool, promo', '« L\'abus d\'alcool est dangereux… » sur tout post vin'],
   ['interdits', 'Interdits', 'Sujets, mots ou visuels à ne jamais utiliser', 'Ne jamais montrer la terrasse vide'],
   ['references', 'Références', 'Posts modèles validés (liens), contre-exemples', ''],
+  ['dictionnaire', 'Dictionnaire de marque', 'Noms propres, produits, mots ou graphies volontaires que l\'IA ne doit jamais signaler comme fautes', 'Baïa, Pasha, Bouclème, glow-up, « Le Bus »'],
   ['retours_client', 'Historique des retours client', 'Remarques récurrentes du client', '« Trop sombre », « pas de photos en contre-jour »'],
 ];
 

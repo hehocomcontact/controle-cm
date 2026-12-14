@@ -103,7 +103,9 @@ const upsertPost = db.prepare(`INSERT INTO posts (id, blog_id, publication_date,
     client_status=excluded.client_status, post_type=excluded.post_type, notes_count=excluded.notes_count,
     unread_notes=excluded.unread_notes, public_url=excluded.public_url, author=excluded.author,
     status = CASE WHEN posts.text <> excluded.text OR posts.media <> excluded.media
-                  THEN 'a_controler' ELSE posts.status END`);
+                  THEN 'a_controler' ELSE posts.status END,
+    changed_at = CASE WHEN posts.text <> excluded.text OR posts.media <> excluded.media
+                  THEN excluded.synced_at ELSE posts.changed_at END`);
 
 // Metricool renvoie les réseaux connectés sous la forme { instagramData: {...}, facebookData: {...} } :
 // on garde des noms simples (instagram, facebook…), ceux qu'attendent les endpoints d'analytics.

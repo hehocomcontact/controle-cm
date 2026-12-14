@@ -558,3 +558,5 @@ body.public{background:var(--bg)}
 .ctrl-row a:hover{background:var(--bg)}
 .ctrl-main{flex:1;min-width:0}.ctrl-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
 .ctrl-text{font-size:13.5px;color:var(--ink)}.ctrl-fix{display:flex;gap:6px;align-items:flex-start;margin-top:4px;font-size:13px;color:var(--vert)}
+.ctrl-row{display:flex;align-items:flex-start;border-bottom:1px solid var(--line2)}.ctrl-row a{flex:1;min-width:0;border-bottom:0}
+.ctrl-act{display:flex;flex-direction:column;gap:6px;padding:12px 6px;align-items:stretch;min-width:120px}.ctrl-act form{margin:0}.ctrl-act .btn{width:100%;justify-content:center}

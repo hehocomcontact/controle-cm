@@ -80,6 +80,10 @@ addCol('posts', 'notes_count', 'INTEGER NOT NULL DEFAULT 0');
 addCol('posts', 'unread_notes', 'INTEGER NOT NULL DEFAULT 0');
 addCol('posts', 'public_url', 'TEXT');
 addCol('posts', 'author', 'TEXT');
+addCol('posts', 'changed_at', 'TEXT');
+db.exec(`CREATE TABLE IF NOT EXISTS control_marks (
+  id INTEGER PRIMARY KEY, post_id TEXT NOT NULL, item_key TEXT NOT NULL, action TEXT NOT NULL, -- corrige | ignore
+  user_id INTEGER, created_at TEXT NOT NULL, UNIQUE(post_id, item_key));`);
 
 // Migration : comptes désactivables.
 if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'active'").get()) {

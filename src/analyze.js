@@ -69,7 +69,7 @@ Ton rôle : éviter qu'un post soit refusé par le client ou nuise à la marque.
 Méthode :
 1. Regarde chaque visuel en détail : défauts objectifs (objet parasite, prise électrique, doigts coupés, miettes, mobilier désaligné, coussins de travers, flou non voulu, horizon penché, texte illisible, faute dans le texte incrusté, logo déformé).
 2. Confronte le post à la fiche client, à ce qu'on a appris de ses goûts et de ses refus, et aux visuels qu'il a déjà validés (fournis comme référence quand ils existent) : le style habituellement validé par ce client est la norme.
-3. Vérifie le texte (orthographe, accents, ton, mentions obligatoires, CTA, hashtags) et l'adéquation avec l'objectif du post.
+3. Vérifie le texte (orthographe, accents, ton, mentions obligatoires, CTA, hashtags) et l'adéquation avec l'objectif du post. Les mots du « dictionnaire » de la fiche client (noms propres, produits, graphies voulues) ne sont jamais des fautes. Pour une faute, donne dans « correction » le texte corrigé exact, sous la forme « ancien → nouveau ».
 
 Calibrage :
 - Les choix de style cohérents avec le métier et l'habitude du client sont OK (lumière chaude en restauration, dressage volontairement généreux, ambiance sombre assumée d'un bar, flou d'arrière-plan voulu…). Ne pénalise que ce qu'un client exigeant remarquerait ou que sa fiche / son historique interdit.

@@ -203,7 +203,7 @@ function controlIssues(user, { scope, days = 14 } = {}) {
   if (!ids.length) return { items: [], hasMine: false, all: true, posts: 0 };
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const rows = db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid, a.result FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
+  const rows = db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid, a.result, a.created_at AS analysis_at FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
     WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND p.publication_date >= ? AND p.publication_date < ? AND COALESCE(p.client_status, '') <> 'publie' ORDER BY p.publication_date`)
     .all(...ids, iso(today), iso(new Date(today.getTime() + days * 864e5)));
   const email = String(user.email || '').toLowerCase();
@@ -211,26 +211,60 @@ function controlIssues(user, { scope, days = 14 } = {}) {
   const all = scope === 'tout' || !mine.length;
   const list = all ? rows : mine;
   const crit = Object.fromEntries(CRITERIA.map((c) => [c.id, c]));
+  const marks = new Set(list.length ? db.prepare(`SELECT post_id || '|' || item_key k FROM control_marks WHERE post_id IN (${list.map(() => '?').join(',')})`).all(...list.map((r) => r.id)).map((m) => m.k) : []);
   const items = [];
   for (const r of list) {
     const d = Math.max(0, Math.round((Date.parse(r.publication_date.slice(0, 10)) - today.getTime()) / 864e5));
     const urg = d <= 1 ? 3 : d <= 3 ? 2 : d <= 7 ? 1 : 0;
-    const add = (cat, base, text, fix = '', label = '') => items.push({ p: r, cat, text, fix, label, days: d, prio: base + urg });
+    const add = (cat, base, text, fix = '', label = '', key = cat) => { const k = `${r.aid || 0}:${key}`; if (!marks.has(`${r.id}|${k}`)) items.push({ p: r, cat, text, fix, label, key: k, days: d, prio: base + urg }); };
     if (r.client_status === 'refuse') add('client', 4, 'Refusé par le client', 'Lire le retour du client et corriger');
     else if (r.unread_notes) add('client', 3, 'Commentaire client non lu', 'Lire le commentaire dans le post');
     if (!r.aid) { add('non', 1, 'Pas encore contrôlé par l’IA', 'Lancer le contrôle'); continue; }
+    if (r.changed_at && r.analysis_at && r.changed_at > r.analysis_at) { add('non', 2, 'Modifié dans Metricool depuis le dernier contrôle', 'Le nouveau contrôle se lance tout seul à la prochaine synchronisation'); continue; }
     const res = JSON.parse(r.result || '{}');
     for (const c of res.criteres || []) {
       if (c.status !== 'pas_bon' && c.status !== 'ameliorer') continue;
       const cat = CTRL_CAT[c.id] || 'texte';
       const base = c.status === 'pas_bon' ? (crit[c.id]?.blocking ? 3 : 2) : (cat === 'faute' ? 2 : 0);
-      add(cat, base, c.explication || crit[c.id]?.label || '', c.correction || '', crit[c.id]?.label || c.id);
+      add(cat, base, c.explication || crit[c.id]?.label || '', c.correction || '', crit[c.id]?.label || c.id, c.id);
     }
   }
   for (const it of items) it.level = it.prio >= 5 ? 'urgent' : it.prio >= 3 ? 'haute' : 'normale';
   items.sort((a, b) => b.prio - a.prio || a.p.publication_date.localeCompare(b.p.publication_date));
   return { items, hasMine: mine.length > 0, all, posts: list.length };
 }
+// « Corrigé » / « Ignorer » : le point disparaît de la liste jusqu'au prochain contrôle IA du post.
+app.post('/controle/marquer', auth, (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(String(req.body.post_id || ''));
+  if (post && canSee(req.user, post.blog_id) && ['corrige', 'ignore'].includes(req.body.action)) {
+    db.prepare('INSERT OR REPLACE INTO control_marks (post_id, item_key, action, user_id, created_at) VALUES (?, ?, ?, ?, ?)').run(post.id, String(req.body.key || '').slice(0, 80), req.body.action, req.user.id, now());
+  }
+  res.redirect(backTo(req, '/controle'));
+});
+// Correction d'une faute en un clic : remplace « ancien → nouveau » dans le texte du post, puis met à jour Metricool (sur clic du CM uniquement).
+function parseFix(fix) {
+  const m = /[«"“]?\s*([^«»"“”→]{1,200}?)\s*[»"”]?\s*(?:→|->)\s*[«"“]?\s*([^«»"“”→]{1,200}?)\s*[»"”]?\s*\.?$/.exec(String(fix || '').trim());
+  return m && m[1] !== m[2] ? { from: m[1], to: m[2] } : null;
+}
+app.post('/controle/corriger', auth, async (req, res) => {
+  const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(String(req.body.post_id || ''));
+  const back = backTo(req, '/controle');
+  if (!post || !canSee(req.user, post.blog_id)) return res.redirect(back);
+  const fx = parseFix(req.body.fix);
+  if (!fx || !String(post.text || '').includes(fx.from)) { flash(req, 'Correction impossible automatiquement : le texte a changé ou la correction n’est pas précise. Ouvrez le post.'); return res.redirect(back); }
+  try {
+    const raw = JSON.parse(post.raw || '{}');
+    if (!raw.id) throw new Error('Données Metricool du post introuvables, resynchronisez.');
+    const text = post.text.split(fx.from).join(fx.to);
+    raw.text = text;
+    await updateScheduledPost(post.blog_id, raw);
+    if (!DEMO) db.prepare('UPDATE posts SET text = ?, raw = ?, changed_at = ? WHERE id = ?').run(text, JSON.stringify(raw), now(), post.id);
+    db.prepare('INSERT OR REPLACE INTO control_marks (post_id, item_key, action, user_id, created_at) VALUES (?, ?, ?, ?, ?)').run(post.id, String(req.body.key || '').slice(0, 80), 'corrige', req.user.id, now());
+    db.prepare('INSERT INTO status_log (post_id, user_id, status, comment, created_at) VALUES (?, ?, ?, ?, ?)').run(post.id, req.user.id, post.status, `Faute corrigée dans Metricool : « ${fx.from} » → « ${fx.to} »`, now());
+    flash(req, DEMO ? 'Mode démo : rien n’a été envoyé à Metricool.' : `Corrigé dans Metricool : « ${fx.from} » → « ${fx.to} ».`);
+  } catch (e) { flash(req, `Échec de la mise à jour Metricool : ${e.message.slice(0, 200)}`); }
+  res.redirect(back);
+});
 app.get('/controle', auth, (req, res) => {
   const days = [7, 14, 30].includes(Number(req.query.jours)) ? Number(req.query.jours) : 14;
   const data = controlIssues(req.user, { scope: req.query.qui, days });
@@ -606,6 +640,25 @@ app.get('/search', auth, (req, res) => {
   res.send(searchPage({ user: req.user, q, clients, posts, feedback }));
 });
 
+// Nouveau contrôle automatique des posts modifiés dans Metricool depuis leur dernier contrôle (14 prochains jours, 20 max par passage).
+const AUTO_RECHECK = process.env.AUTO_RECHECK !== '0';
+function startAutoRecheck(userId = null) {
+  if (!AUTO_RECHECK || AI_DEMO || db.prepare("SELECT 1 FROM jobs WHERE kind = 'recheck' AND status = 'running'").get()) return null;
+  const to = new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10);
+  const stale = db.prepare(`SELECT p.*, b.label AS brand_label FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
+    WHERE p.publication_date >= ? AND p.publication_date < ? AND COALESCE(p.client_status, '') <> 'publie' AND a.id IS NOT NULL AND p.changed_at > a.created_at
+    ORDER BY p.publication_date LIMIT 20`).all(yesterday(), to);
+  if (!stale.length) return null;
+  return startJob({ kind: 'recheck', label: `Nouveau contrôle de ${stale.length} post(s) modifié(s)`, userId, steps: stale.map((p) => `${p.brand_label} · ${String(p.publication_date).slice(0, 16).replace('T', ' ')}`), units: stale.length }, async (job) => {
+    let ok = 0;
+    for (const [i, p] of stale.entries()) {
+      job.start(i, 'contrôle…');
+      try { const r = await runAnalysis(p, userId); ok++; job.done(i, `${r.score}/100 · ${r.color}`); } catch (e) { job.fail(i, e.message.slice(0, 120)); }
+    }
+    return { message: `${ok} post(s) modifié(s) recontrôlé(s).` };
+  });
+}
+
 app.post('/sync', auth, (req, res) => {
   const brands = visibleBrands(req.user).filter((b) => !req.body.brand || b.blog_id === req.body.brand);
   const id = startJob({ kind: 'sync', label: `Synchronisation Metricool${req.body.brand ? ` · ${brands[0]?.label}` : ` · ${brands.length} clients`}`,
@@ -619,6 +672,7 @@ app.post('/sync', auth, (req, res) => {
       catch (e) { errors++; job.fail(idx[i], e.message.slice(0, 120)); }
     }
     if (fb) { const k = job.add('Apprentissage des nouveaux retours client'); job.start(k); const l = await learnPending(); job.done(k, `${l} enseignement(s) ajouté(s)`); }
+    setTimeout(() => startAutoRecheck(req.user.id), 0);
     return { message: `${n} post(s) synchronisé(s), ${fb} nouveau(x) retour(s) client${errors ? `, ${errors} client(s) en erreur` : ''}.` };
   });
   res.redirect(backTo(req, '/posts' + (req.body.brand ? `?brand=${encodeURIComponent(req.body.brand)}` : ''), `job=${id}`));
@@ -1773,7 +1827,7 @@ app.get('/health', (req, res) => res.json({ ok: true, metricool: DEMO ? 'demo' :
 
 // Synchronisation automatique toutes les 15 minutes.
 const SYNC_MIN = Number(process.env.SYNC_INTERVAL_MINUTES || 15);
-if (SYNC_MIN > 0) setInterval(() => syncAll().then(() => learnPending()).catch((e) => console.error('sync', e.message)), SYNC_MIN * 60 * 1000);
+if (SYNC_MIN > 0) setInterval(() => syncAll().then(() => learnPending()).then(() => startAutoRecheck()).catch((e) => console.error('sync', e.message)), SYNC_MIN * 60 * 1000);
 
 const port = Number(process.env.PORT || 3000);
 app.listen(port, () => {
