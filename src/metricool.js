@@ -58,6 +58,8 @@ export async function syncBrands() {
     networks: JSON.stringify(Object.keys(b.networksData || {})),
   }));
   for (const b of brands) upsertBrand.run({ ...b, synced_at: t });
+  // Passage en mode réel : on retire les marques et posts de démonstration.
+  if (!DEMO) db.prepare("DELETE FROM brands WHERE blog_id LIKE 'demo-%'").run();
   return brands.length;
 }
 
