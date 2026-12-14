@@ -314,17 +314,29 @@ const publicShell = (title, body) => `<!doctype html><html lang="fr"><head><meta
 
 export const publicReportPage = ({ report, brand }) => publicShell(`Rapport ${brand.label}`, `<div class="panel">${reportBody({ report, brand })}</div>`);
 
-export function portalPage({ brand, posts, reports, stats, token, flash, tab }) {
+export function portalPage({ brand, posts, reports, stats, token, flash, tab, month, months = [], monthPosts = [] }) {
   const base = `/espace/${token}`;
-  const tabs = [['posts', 'Posts à valider', posts.filter((p) => !p.my).length], ['rapports', 'Rapports', reports.length], ['stats', 'Statistiques']];
+  const tabs = [['posts', 'Posts à valider', posts.filter((p) => !p.my).length], ['mois', 'Mon mois'], ['rapports', 'Rapports', reports.length], ['stats', 'Statistiques']];
   let body = '';
-  if (tab === 'rapports') {
+  if (tab === 'mois') {
+    const [y, m] = month.split('-').map(Number); const nDays = new Date(y, m, 0).getDate(); const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7;
+    const byDay = {}; for (const p of monthPosts) (byDay[Number(p.publication_date.slice(8, 10))] ||= []).push(p);
+    const todo = monthPosts.filter((p) => !p.my).length; const asked = monthPosts.filter((p) => p.my?.verdict === 'modifs').length;
+    const cell = (d) => (d ? `<div class="pm-day"><span class="pm-n">${d}</span>${(byDay[d] || []).map((p) => `<a class="pm-post ${p.my ? (p.my.verdict === 'valide' ? 'ok' : 'warn') : ''}" href="${base}?tab=posts#p-${encodeURIComponent(p.id)}" title="${esc(String(p.text || '').slice(0, 200))}">${thumb(p, 'pm-img')}<small>${esc(p.publication_date.slice(11, 16))}</small></a>`).join('')}</div>` : '<div class="pm-day empty"></div>');
+    body = `<div class="pm-head"><div class="seg">${months.map((k) => `<a href="${base}?tab=mois&m=${k}" class="${k === month ? 'on' : ''}">${monthLabel(k)}</a>`).join('')}</div>
+<span class="muted small">${monthPosts.length} post(s) prévus · ${monthPosts.length - todo} avec votre retour${asked ? ` · ${asked} modification(s) demandée(s)` : ''}</span></div>
+<div class="pm-grid">${['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'].map((d) => `<div class="pm-dow">${d}</div>`).join('')}${[...Array(lead).fill(0), ...Array.from({ length: nDays }, (_, i) => i + 1)].map(cell).join('')}</div>
+${todo ? `<form method="post" action="${base}/mois" class="pm-validate" onsubmit="return confirm('Valider les ${todo} post(s) de ${monthLabel(month)} qui n’ont pas encore de retour ?')"><input type="hidden" name="month" value="${esc(month)}">
+<input name="comment" placeholder="Un mot pour l’équipe ? (facultatif)"><button class="btn primary">${icon('check')}Tout valider (${todo} post${todo > 1 ? 's' : ''})</button></form>
+<p class="muted small">Les posts pour lesquels vous avez demandé une modification ne sont pas concernés. Pour un retour sur un post précis, utilisez l’onglet « Posts à valider ».</p>`
+      : monthPosts.length ? '<div class="alert ok small">Tous les posts de ce mois ont votre retour. Merci !</div>' : ''}`;
+  } else if (tab === 'rapports') {
     body = reports.length ? `<ul class="mini-list">${reports.map((r) => `<li><a href="${base}/rapports/${r.id}">${icon('file')}<span class="grow"><b>${monthLabel(r.month)}</b><small>${esc(r.data.titre)}</small></span>${icon('right')}</a></li>`).join('')}</ul>` : empty('file', 'Pas encore de rapport');
   } else if (tab === 'stats') {
     const max = Math.max(1, ...stats.map((s) => s.interactions));
     body = stats.length ? `<div class="table-wrap"><table><thead><tr><th>Mois</th><th>Posts</th><th>Interactions</th><th></th></tr></thead><tbody>${stats.map((s) => `<tr><td>${monthLabel(s.month)}</td><td>${s.posts}</td><td>${s.interactions}</td><td style="width:40%"><div class="progress sm"><span class="high" style="width:${(s.interactions / max) * 100}%"></span></div></td></tr>`).join('')}</tbody></table></div>` : empty('chart', 'Statistiques bientôt disponibles', 'Elles apparaissent avec les rapports mensuels.');
   } else {
-    body = posts.length ? `<div class="portal-posts">${posts.map((p) => `<article class="pp">${thumb(p, 'pp-img')}<div class="pp-body"><div class="small muted">${when(p.publication_date)} · ${JSON.parse(p.networks || '[]').map(NET).join(' ')} ${clientBadge(p.client_status)}</div>
+    body = posts.length ? `<div class="portal-posts">${posts.map((p) => `<article class="pp" id="p-${esc(p.id)}">${thumb(p, 'pp-img')}<div class="pp-body"><div class="small muted">${when(p.publication_date)} · ${JSON.parse(p.networks || '[]').map(NET).join(' ')} ${clientBadge(p.client_status)}</div>
 <p>${esc(p.text || '').replace(/\n/g, '<br>')}</p>${p.my ? `<div class="alert ${p.my.verdict === 'valide' ? 'ok' : 'warn'} small">${icon('check')}Votre retour : ${esc(p.my.verdict === 'valide' ? 'validé' : 'modification demandée')}${p.my.comment ? ` · « ${esc(p.my.comment)} »` : ''}</div>` : ''}
 <form method="post" action="${base}/posts/${encodeURIComponent(p.id)}" class="pp-form"><input name="comment" placeholder="Un commentaire ? (obligatoire pour demander une modification)">
 <button class="btn primary sm" name="verdict" value="valide">${icon('check')}Je valide</button><button class="btn sm" name="verdict" value="modifs">${icon('message')}Demander une modification</button></form></div></article>`).join('')}</div>` : empty('check', 'Rien à valider', 'Aucun post prévu dans les 30 prochains jours.');

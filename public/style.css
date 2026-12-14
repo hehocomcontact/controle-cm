@@ -586,3 +586,14 @@ body.public{background:var(--bg)}
 .recy-body{padding:12px;display:flex;flex-direction:column;gap:6px}
 .recy-body p{margin:0;font-size:13px}
 .recy-score{font-size:13px;color:#059669}
+.pm-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.pm-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.pm-dow{font-size:11px;text-transform:uppercase;color:#94a3b8;padding:2px 4px}
+.pm-day{min-height:86px;border:1px solid var(--line,#e2e8f0);border-radius:8px;padding:4px;display:flex;flex-direction:column;gap:4px}
+.pm-day.empty{border:0}
+.pm-n{font-size:11px;color:#64748b}
+.pm-post{display:flex;align-items:center;gap:4px;border-radius:6px;padding:2px;border:2px solid transparent;text-decoration:none;color:inherit}
+.pm-post.ok{border-color:#10b981}.pm-post.warn{border-color:#f59e0b}
+.pm-img{width:36px;height:36px;object-fit:cover;border-radius:4px}
+.pm-validate{display:flex;gap:8px;margin:14px 0 6px}.pm-validate input{flex:1}
+@media(max-width:700px){.pm-grid{grid-template-columns:repeat(7,minmax(0,1fr))}.pm-img{width:24px;height:24px}.pm-post small{display:none}}

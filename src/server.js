@@ -1312,12 +1312,32 @@ app.get('/espace/:token', (req, res) => {
   const reports = db.prepare("SELECT * FROM reports WHERE blog_id = ? AND status = 'publie' ORDER BY month DESC").all(brand.blog_id).map((r) => ({ ...r, data: JSON.parse(r.data), stats: JSON.parse(r.stats) }));
   const stats = reports.map((r) => ({ month: r.month, posts: r.stats.cur.total.posts, interactions: r.stats.cur.total.interactions, taux: r.stats.cur.total.taux }));
   const msg = req.session.portalFlash; delete req.session.portalFlash;
-  res.send(portalPage({ brand, posts, reports, stats, token: req.params.token, flash: msg, tab: ['posts', 'rapports', 'stats'].includes(req.query.tab) ? req.query.tab : 'posts' }));
+  const tab = ['posts', 'mois', 'rapports', 'stats'].includes(req.query.tab) ? req.query.tab : 'posts';
+  const months = nextMonths(3); const month = months.includes(req.query.m) ? req.query.m : months[0];
+  const monthPosts = tab === 'mois' ? portalMonthPosts(brand.blog_id, month) : [];
+  res.send(portalPage({ brand, posts, reports, stats, token: req.params.token, flash: msg, tab, month, months, monthPosts }));
 });
 app.get('/espace/:token/rapports/:id', (req, res) => {
   const link = portalLink(req.params.token); if (!link) return res.status(404).send(portalGone());
   const r = getReport(req.params.id); if (!r || r.blog_id !== link.blog_id || r.status !== 'publie') return res.status(404).send(portalGone());
   res.send(portalReportPage({ report: r, brand: getBrand(r.blog_id), token: req.params.token }));
+});
+// Validation du mois en un clic : tous les posts du mois sans retour du client passent en « validé ».
+function portalMonthPosts(blogId, month) {
+  return db.prepare(`SELECT * FROM posts WHERE blog_id = ? AND substr(publication_date,1,7) = ? AND publication_date >= ? AND client_status NOT IN ('publie','brouillon') ORDER BY publication_date`)
+    .all(blogId, month, new Date().toISOString().slice(0, 16))
+    .map((p) => ({ ...p, my: db.prepare("SELECT verdict, comment FROM feedback WHERE post_id = ? AND source = 'portail' ORDER BY id DESC LIMIT 1").get(p.id) }));
+}
+app.post('/espace/:token/mois', (req, res) => {
+  const link = portalLink(req.params.token); if (!link) return res.status(404).send(portalGone());
+  const month = nextMonths(3).includes(req.body.month) ? req.body.month : null; if (!month) return res.redirect(`/espace/${req.params.token}?tab=mois`);
+  const comment = String(req.body.comment || '').trim().slice(0, 2000);
+  const todo = portalMonthPosts(link.blog_id, month).filter((p) => !p.my);
+  const ins = db.prepare(`INSERT INTO feedback (ext_id, blog_id, post_id, source, is_client, verdict, author, comment, post_text, post_media, created_at) VALUES (?, ?, ?, 'portail', 1, 'valide', ?, ?, ?, ?, ?)`);
+  const log = db.prepare("INSERT INTO status_log (post_id, user_id, status, comment, created_at) VALUES (?, NULL, 'client_valide', ?, ?)");
+  db.transaction(() => { for (const p of todo) { ins.run(`portail-${link.id}-${p.id}-${Date.now()}`, link.blog_id, p.id, link.label, comment, p.text, p.media, now()); log.run(p.id, `Espace client (${link.label}) : mois validé en un clic${comment ? ` · ${comment}` : ''}`, now()); } })();
+  req.session.portalFlash = todo.length ? `Merci, ${todo.length} post(s) validé(s) pour ${periodLabel(month)}.` : 'Tous les posts de ce mois ont déjà un retour.';
+  res.redirect(`/espace/${req.params.token}?tab=mois&m=${month}`);
 });
 app.post('/espace/:token/posts/:postId', (req, res) => {
   const link = portalLink(req.params.token); if (!link) return res.status(404).send(portalGone());
