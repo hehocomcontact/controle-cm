@@ -267,7 +267,10 @@ app.post('/controle/marquer', auth, (req, res) => {
 // Correction d'une faute en un clic : remplace « ancien → nouveau » dans le texte du post, puis met à jour Metricool (sur clic du CM uniquement).
 function parseFix(fix) {
   const m = /[«"“]?\s*([^«»"“”→]{1,200}?)\s*[»"”]?\s*(?:→|->)\s*[«"“]?\s*([^«»"“”→]{1,200}?)\s*[»"”]?\s*\.?$/.exec(String(fix || '').trim());
-  return m && m[1] !== m[2] ? { from: m[1], to: m[2] } : null;
+  if (m && m[1] !== m[2]) return { from: m[1], to: m[2] };
+  // « Corriger « lien en biol » en « lien en bio » » / « remplacer « X » par « Y » »
+  const m2 = /«\s*([^«»]{1,200}?)\s*»\s*(?:en|par)\s*«\s*([^«»]{1,200}?)\s*»/.exec(String(fix || ''));
+  return m2 && m2[1] !== m2[2] ? { from: m2[1], to: m2[2] } : null;
 }
 app.post('/controle/corriger', auth, async (req, res) => {
   const post = db.prepare('SELECT * FROM posts WHERE id = ?').get(String(req.body.post_id || ''));
@@ -718,7 +721,11 @@ app.get('/posts/:id', auth, (req, res) => {
   const log = db.prepare('SELECT l.*, u.name AS user_name FROM status_log l LEFT JOIN users u ON u.id = l.user_id WHERE post_id = ? ORDER BY l.id DESC').all(post.id);
   const feedback = db.prepare('SELECT * FROM feedback WHERE post_id = ? ORDER BY created_at').all(post.id);
   const jobs = recentJobs({ postId: post.id });
-  res.send(postPage({ retouches: db.prepare('SELECT * FROM retouches WHERE post_id = ? ORDER BY id DESC LIMIT 5').all(post.id), falReady: !!FAL_KEY, user: req.user, post, brand, analysis, contestations, log, feedback, jobs, flash: res.locals.flash }));
+  // Corrections de fautes « ancien → nouveau » applicables en un clic dans l'éditeur de texte du post.
+  const lastRes = analysis ? JSON.parse(analysis.result || '{}') : null;
+  const fixes = (lastRes?.criteres || []).filter((c) => ['T1', 'T2', 'T3', 'T4', 'E2'].includes(c.id) || /→|->/.test(c.correction || ''))
+    .map((c) => parseFix(c.correction) || parseFix(c.explication)).filter((f) => f && String(post.text || '').includes(f.from));
+  res.send(postPage({ fixes, retouches: db.prepare('SELECT * FROM retouches WHERE post_id = ? ORDER BY id DESC LIMIT 5').all(post.id), falReady: !!FAL_KEY, user: req.user, post, brand, analysis, contestations, log, feedback, jobs, flash: res.locals.flash }));
 });
 
 app.post('/posts/:id/analyze', auth, (req, res) => {
@@ -760,6 +767,25 @@ app.post('/analyze-pending', auth, (req, res) => {
   res.redirect(backTo(req, '/posts' + (req.body.brand ? `?brand=${encodeURIComponent(req.body.brand)}` : ''), `job=${id}`));
 });
 
+// Modification directe du texte d'un post, puis envoi dans Metricool (uniquement sur clic du CM, après confirmation).
+app.post('/posts/:id/texte', auth, async (req, res) => {
+  const post = postGuard(req, res); if (!post) return;
+  const back = `/posts/${encodeURIComponent(post.id)}`;
+  const text = String(req.body.text ?? '').replace(/\r\n/g, '\n');
+  if (String(req.body.base_text ?? '').replace(/\r\n/g, '\n') !== String(post.text || '')) { flash(req, 'Le texte a changé dans Metricool entre-temps : rechargez la page et refaites la modification.'); return res.redirect(back); }
+  if (text === String(post.text || '')) { flash(req, 'Aucune modification.'); return res.redirect(back); }
+  if (text.length > 5000) { flash(req, 'Texte trop long (5 000 caractères maximum).'); return res.redirect(back); }
+  try {
+    const raw = JSON.parse(post.raw || '{}');
+    if (!raw.id) throw new Error('Données Metricool du post introuvables, resynchronisez.');
+    raw.text = text;
+    await updateScheduledPost(post.blog_id, raw);
+    if (!DEMO) db.prepare('UPDATE posts SET text = ?, raw = ?, changed_at = ? WHERE id = ?').run(text, JSON.stringify(raw), now(), post.id);
+    db.prepare('INSERT INTO status_log (post_id, user_id, status, comment, created_at) VALUES (?, ?, ?, ?, ?)').run(post.id, req.user.id, post.status, 'Texte modifié dans Control et envoyé dans Metricool', now());
+    flash(req, DEMO ? 'Mode démo : rien n’a été envoyé à Metricool.' : 'Texte mis à jour dans Metricool. Relancez le contrôle IA si besoin.');
+  } catch (e) { flash(req, `Échec de la mise à jour Metricool : ${e.message.slice(0, 200)}`); }
+  res.redirect(back);
+});
 app.post('/posts/:id/status', auth, (req, res) => {
   const post = loadPost(req, res); if (!post) return;
   const status = req.body.status; const comment = String(req.body.comment || '').trim();

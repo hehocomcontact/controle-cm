@@ -231,7 +231,7 @@ ${r.error ? `<p class="alert error">${esc(r.error)}</p>` : ''}
 ${r.status === 'valide' ? `<form method="post" action="/retouches/${r.id}/appliquer" onsubmit="return confirm('Remplacer le texte${newM ? ' et le visuel' : ''} de ce post dans Metricool ?')"><button class="btn primary sm">${icon('send')}Appliquer dans Metricool</button></form><form method="post" action="/retouches/${r.id}/rejeter"><button class="btn ghost sm">Annuler</button></form>` : ''}</div></div>`;
 }
 
-export function postPage({ user, post, brand, analysis, contestations, log, feedback = [], jobs = [], retouches = [], falReady = false, flash }) {
+export function postPage({ user, post, brand, analysis, contestations, log, feedback = [], jobs = [], retouches = [], falReady = false, fixes = [], flash }) {
   const media = JSON.parse(post.media || '[]');
   const res = analysis ? JSON.parse(analysis.result) : null;
   const byId = res ? Object.fromEntries(res.criteres.map((c) => [c.id, c])) : {};
@@ -262,7 +262,13 @@ ${jobsPanel(jobs)}
 <div class="col">
 <section class="panel"><div class="media">${media.map((m) => `<a href="${esc(m)}" target="_blank" rel="noopener"><img src="${esc(m)}" alt="" onerror="this.parentNode.classList.add('broken')"></a>`).join('') || empty('posts', 'Aucun visuel')}</div>
 ${post.text ? `<div class="post-text">${esc(post.text)}</div>` : '<p class="muted">(aucun texte)</p>'}
-<div class="post-links"><a href="/clients/${encodeURIComponent(brand.blog_id)}">${icon('clients')}Compte client</a>${post.public_url ? `<a href="${esc(post.public_url)}" target="_blank" rel="noopener">${icon('external')}Post publié</a>` : ''}<span class="muted">Corrigez dans Metricool, synchronisez puis relancez le contrôle.</span></div></section>
+${post.client_status !== 'publie' && JSON.parse(post.raw || '{}').id ? `<details class="edit-text"${fixes.length ? ' open' : ''}><summary>${icon('pen')}Modifier le texte${fixes.length ? ` · ${fixes.length} faute(s) à corriger` : ''}</summary>
+<form method="post" action="/posts/${enc}/texte" data-busy="Envoi…" onsubmit="return confirm('Remplacer le texte de ce post dans Metricool ?')">
+<input type="hidden" name="base_text" value="${esc(post.text || '')}">
+${fixes.length ? `<div class="fix-chips">${fixes.map((f) => `<button type="button" class="chip fix-chip" data-from="${esc(f.from)}" data-to="${esc(f.to)}" onclick="const t=this.closest('form').querySelector('textarea');t.value=t.value.split(this.dataset.from).join(this.dataset.to);this.classList.add('done');this.disabled=true">${icon('check')}« ${esc(f.from)} » → « ${esc(f.to)} »</button>`).join('')}</div>` : ''}
+<textarea name="text" rows="10">${esc(post.text || '')}</textarea>
+<div class="row-gap"><button class="btn primary">${icon('check')}Enregistrer dans Metricool</button><span class="muted small">Le post reste planifié tel quel, seul le texte change.</span></div></form></details>` : ''}
+<div class="post-links"><a href="/clients/${encodeURIComponent(brand.blog_id)}">${icon('clients')}Compte client</a>${post.public_url ? `<a href="${esc(post.public_url)}" target="_blank" rel="noopener">${icon('external')}Post publié</a>` : ''}<span class="muted">Corrigez ici ou dans Metricool, puis relancez le contrôle.</span></div></section>
 <section class="panel"><div class="panel-head"><h2>Retours du client</h2><span class="muted">${feedback.filter((f) => f.is_client).length}</span></div>
 ${feedback.length ? `<ul class="feed">${feedback.map((f) => feedItem(f, false)).join('')}</ul>` : empty('message', 'Pas encore de retour', 'Les commentaires, validations et refus faits dans Metricool s’affichent ici.')}
 <details class="add"><summary>${icon('plus')}Ajouter un retour reçu par téléphone, email…</summary>
@@ -274,7 +280,7 @@ ${res ? `<section class="panel score-panel ${analysis.color}"><div class="score-
 <div class="grow"><div class="score-title">${analysis.color === 'vert' ? 'Prêt à envoyer' : analysis.color === 'orange' ? 'À améliorer avant envoi' : 'À corriger avant envoi'}</div>
 <p>${esc(res.resume)}</p><p class="muted small"><b>Objectif compris :</b> ${esc(res.objectif_detecte)}</p>
 ${res.points_forts?.length ? `<div class="chips">${res.points_forts.map((x) => `<span class="chip vert">${icon('check')}${esc(x)}</span>`).join('')}</div>` : ''}</div></section>
-<section class="panel plan ${plan.length ? '' : 'ready'}"><div class="panel-head"><h2>${plan.length ? `À modifier avant l’envoi · ${plan.length}` : 'Rien à modifier'}</h2>
+<section class="panel plan ${plan.length ? '' : 'ready'}"><div class="panel-head"><h2>${plan.length ? `À modifier avant l’envoi · ${plan.length}` : analysis.color === 'vert' ? 'Rien à modifier' : 'À corriger'}</h2>
 ${plan.length ? `<button type="button" class="btn ghost sm" onclick="navigator.clipboard.writeText(this.dataset.t);this.innerHTML='Copié ✓'" data-t="${esc(planText)}">${icon('copy')}Copier</button>` : ''}</div>
 <form method="post" action="/posts/${enc}/retouch" data-busy="Lancement de la retouche…">
 ${plan.length ? `<ol class="plan-list">${plan.map((a, i) => `<li><label class="pick"><input type="checkbox" name="points" value="${i}" ${a.niveau !== 'mineur' ? 'checked' : ''}></label><span class="lvl ${a.niveau}">${a.niveau}</span><div>${a.ou ? `<b>${esc(a.ou)}</b> · ` : ''}${esc(a.action)}</div></li>`).join('')}</ol>` : `<p class="muted">${esc(res.priorite || 'Aucune correction nécessaire.')}</p>`}

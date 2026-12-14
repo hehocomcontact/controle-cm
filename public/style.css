@@ -602,3 +602,10 @@ body.public{background:var(--bg)}
 .bench-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin:14px 0}
 .bench-h{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#64748b;margin:10px 0 4px}
 .stars{color:#f59e0b;letter-spacing:1px}
+.edit-text{margin:10px 0;border:1px solid var(--line,#e2e8f0);border-radius:10px;padding:8px 12px}
+.edit-text summary{cursor:pointer;font-weight:600;display:flex;align-items:center;gap:6px}
+.edit-text form{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.edit-text textarea{width:100%;font:inherit;font-size:14px}
+.fix-chips{display:flex;flex-wrap:wrap;gap:6px}
+.fix-chip{cursor:pointer;border:1px solid #f59e0b;background:#fffbeb}
+.fix-chip.done{border-color:#10b981;background:#ecfdf5;opacity:.8}
