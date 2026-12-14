@@ -12,7 +12,8 @@ import { LIB_DIR, storeFile, videoThumb, fileFromUrl, downloadToLibrary, kindOf,
 import { mediaBody, studioListPage, studioPage, seasonsPage, commentsPage, commentsList } from './views3.js';
 import { generateEditorial, regenerateItem, reviewFeed } from './editorial.js';
 import { generateStrategy, generateReport, periodStats } from './strategy.js';
-import { alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel } from './views2.js';
+import { CRITERIA } from './criteria.js';
+import { qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel } from './views2.js';
 import { FAL_KEY, FAL_MODELS, MEDIA_DIR, planRetouch, falEdit, verifyRetouch } from './retouch.js';
 import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetchPublished } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
@@ -166,6 +167,34 @@ async function runAnalysis(post, userId, job, offset = 0) {
 }
 
 // ---------- Posts ----------
+// Contrôle qualité personnel : pour chaque post à venir, une ligne simple (faute, erreur, à revoir, non contrôlé).
+const TYPO_CRIT = ['T1', 'V5'];
+function qualityControl(user, rows, scope) {
+  const email = String(user.email || '').toLowerCase();
+  const mine = rows.filter((r) => String(r.author || '').toLowerCase() === email);
+  const all = scope === 'tout' || !mine.length;
+  const list = (all ? rows : mine).filter((r) => r.client_status !== 'publie');
+  const label = Object.fromEntries(CRITERIA.map((c) => [c.id, c]));
+  const items = [];
+  const n = { faute: 0, erreur: 0, revoir: 0, non: 0, ok: 0 };
+  for (const r of list) {
+    if (!r.aid) { n.non++; items.push({ p: r, kind: 'non', text: 'Pas encore contrôlé par l’IA' }); continue; }
+    const res = JSON.parse(r.result || '{}');
+    const bad = (res.criteres || []).filter((c) => c.status === 'pas_bon' || (c.status === 'ameliorer' && TYPO_CRIT.includes(c.id)));
+    const typos = bad.filter((c) => TYPO_CRIT.includes(c.id));
+    const errs = bad.filter((c) => !TYPO_CRIT.includes(c.id) && c.status === 'pas_bon' && label[c.id]?.blocking);
+    let pushed = false;
+    for (const c of typos) { n.faute++; pushed = true; items.push({ p: r, kind: 'faute', text: c.correction || c.explication, title: label[c.id]?.label }); }
+    for (const c of errs) { n.erreur++; pushed = true; items.push({ p: r, kind: 'erreur', text: c.correction || c.explication, title: label[c.id].label }); }
+    const why = r.client_status === 'refuse' ? 'Refusé par le client' : r.unread_notes ? 'Commentaire client non lu' : r.status === 'a_corriger' ? 'Marqué à corriger' : r.color === 'orange' || r.color === 'rouge' ? (res.priorite || res.resume || 'Score à améliorer') : '';
+    if (why) { n.revoir++; pushed = true; items.push({ p: r, kind: 'revoir', text: why }); }
+    if (!pushed) n.ok++;
+  }
+  const order = { faute: 0, erreur: 1, revoir: 2, non: 3 };
+  items.sort((a, b) => a.p.publication_date.localeCompare(b.p.publication_date) || order[a.kind] - order[b.kind]);
+  return { all, hasMine: mine.length > 0, n, items, total: list.length };
+}
+
 app.get('/', auth, (req, res) => {
   const brands = visibleBrands(req.user);
   const ids = brands.map((b) => b.blog_id);
@@ -175,7 +204,7 @@ app.get('/', auth, (req, res) => {
   const monday = new Date(today); monday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
   const sunday = new Date(monday.getTime() + 7 * 864e5);
   const ph = ids.map(() => '?').join(',') || "''";
-  const rows = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
+  const rows = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid, a.result FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
     WHERE p.blog_id IN (${ph}) AND p.publication_date >= ? AND p.publication_date < ? ORDER BY p.publication_date`).all(...ids, iso(new Date(Math.min(monday, today))), iso(in14)) : [];
   const upcoming = rows.filter((r) => r.publication_date >= iso(today) && r.publication_date < iso(in7));
   const k = {
@@ -201,7 +230,8 @@ app.get('/', auth, (req, res) => {
   const feedback = ids.length ? db.prepare(`SELECT f.*, b.label AS brand_label FROM feedback f JOIN brands b ON b.blog_id = f.blog_id
     WHERE f.blog_id IN (${ph}) AND f.is_client = 1 ORDER BY f.created_at DESC LIMIT 6`).all(...ids) : [];
   const jobs = recentJobs({ blogIds: ids, kinds: ['sync', 'analyze_batch'] });
-  res.send(homePage({ user: req.user, k, todo, days, clientsAttention, feedback, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash, alertsHtml: alertsPanel(computeAlerts(req.user)) }));
+  res.send(homePage({ user: req.user, k, todo, days, clientsAttention, feedback, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash,
+    alertsHtml: alertsPanel(computeAlerts(req.user)), qcHtml: qcPanel(qualityControl(req.user, rows.filter((r) => r.publication_date >= iso(today)), req.query.qc)) }));
 });
 
 /** Période de contrôle : semaine / mois / 3 mois (avec décalage), sinon « à venir ». */

@@ -11,6 +11,21 @@ const OBJ = { notoriete: 'Notoriété', engagement: 'Engagement', conversion: 'C
 // ---------------------------------------------------------------------------
 // Alertes d'anticipation (tableau de bord)
 // ---------------------------------------------------------------------------
+// Contrôle qualité personnel : 4 compteurs + une ligne par point à reprendre, triés par date de publication.
+const QC = { faute: ['Faute', 'rouge', 'type'], erreur: ['Erreur', 'rouge', 'alert'], revoir: ['À revoir', 'jaune', 'eye'], non: ['Non contrôlé', 'gris', 'sparkles'] };
+export function qcPanel(qc) {
+  const { n, items, all, hasMine, total } = qc;
+  const tile = (k, v) => `<a class="qc-tile qc-${k} ${v ? '' : 'zero'}" href="#qc-list" data-qc="${k}"><b>${v}</b><span>${QC[k][0]}${v > 1 && (k === 'faute' || k === 'erreur') ? 's' : ''}</span></a>`;
+  const scope = hasMine ? `<div class="seg"><a href="/?qc=moi" class="${all ? '' : 'on'}">Mes posts</a><a href="/?qc=tout" class="${all ? 'on' : ''}">Toute l’agence</a></div>` : '';
+  return `<section class="panel qc"><div class="panel-head"><h2>${icon('check')}Contrôle qualité · 14 prochains jours</h2>${scope}</div>
+<p class="small muted">${total} post(s) à venir${all ? '' : ' dont vous êtes l’auteur'} · ${n.ok} sans remarque. Cliquez sur une ligne pour ouvrir le post et corriger.</p>
+<div class="qc-tiles">${tile('faute', n.faute)}${tile('erreur', n.erreur)}${tile('revoir', n.revoir)}${tile('non', n.non)}<span class="qc-tile qc-ok"><b>${n.ok}</b><span>OK</span></span></div>
+${items.length ? `<ul class="qc-list" id="qc-list">${items.slice(0, 40).map((it) => { const [l, c] = QC[it.kind]; return `<li data-kind="${it.kind}"><a href="/posts/${encodeURIComponent(it.p.id)}"><span class="badge ${c}"><i></i>${l}</span><span class="qc-when">${when(it.p.publication_date)}</span><b class="qc-brand">${esc(it.p.brand_label)}</b><span class="qc-text" title="${esc(it.title || '')}">${esc(String(it.text || '').slice(0, 160))}</span>${icon('right')}</a></li>`; }).join('')}</ul>${items.length > 40 ? `<p class="small muted">… et ${items.length - 40} autre(s) : voir <a class="link" href="/posts?view=todo">tous les posts à traiter</a>.</p>` : ''}
+${n.non ? `<form method="post" action="/analyze-pending" data-busy="Lancement…" class="mt"><input type="hidden" name="back" value="/"><button class="btn">${icon('sparkles')}Contrôler les ${n.non} post(s) non contrôlé(s)</button></form>` : ''}
+<script>document.querySelectorAll('.qc-tile[data-qc]').forEach(t=>t.addEventListener('click',e=>{e.preventDefault();const k=t.dataset.qc,on=t.classList.toggle('sel');document.querySelectorAll('.qc-tile').forEach(x=>x!==t&&x.classList.remove('sel'));document.querySelectorAll('.qc-list li').forEach(li=>li.hidden=on&&li.dataset.kind!==k);}));</script>`
+  : empty('check', 'Rien à reprendre', 'Tous les posts à venir sont contrôlés, sans faute ni erreur.')}</section>`;
+}
+
 export function alertsPanel(alerts) {
   if (!alerts.length) return '';
   const tone = { haute: 'rouge', moyenne: 'jaune', info: 'bleu' };

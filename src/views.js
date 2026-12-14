@@ -133,13 +133,14 @@ const kpi = (ic, n, label, tone = '', href = '') => `<${href ? `a href="${href}"
 const empty = (ic, title, text = '') => `<div class="empty">${icon(ic)}<b>${title}</b>${text ? `<p>${text}</p>` : ''}</div>`;
 
 /** Tableau de bord d'accueil. */
-export function homePage({ user, k, todo, days, clientsAttention, feedback, demo, aiDemo, jobs, flash, alertsHtml = '' }) {
+export function homePage({ user, k, todo, days, clientsAttention, feedback, demo, aiDemo, jobs, flash, alertsHtml = '', qcHtml = '' }) {
   const max = Math.max(1, ...days.map((d) => d.total));
   const REASON = { refuse: ['Refusé par le client', 'rouge'], rouge: ['Score rouge', 'rouge'], notes: ['Commentaire non lu', 'bleu'], non_analyse: ['Pas encore contrôlé', 'gris'], orange: ['À améliorer', 'jaune'] };
   return layout('Tableau de bord', user, `${pageHead(`Bonjour ${esc(user.name.split(' ').slice(-1)[0])}`, `Voici l'état des posts de ${user.role === 'cm' ? 'vos clients' : 'l’agence'} au ${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}.`,
   `<form method="post" action="/analyze-pending" data-busy="Lancement…"><input type="hidden" name="back" value="/"><button class="btn primary">${icon('sparkles')}Contrôler les posts à venir</button></form>`)}
 ${demo || aiDemo ? `<div class="alert warn">${icon('alert')}Mode démo : ${[demo && 'pas de clé Metricool', aiDemo && 'pas de clé Anthropic'].filter(Boolean).join(' · ')}.</div>` : ''}
 ${jobsPanel(jobs)}
+${qcHtml}
 <form method="post" action="/lynx/send" class="lynx-quick" data-busy="Envoi à Lynx…"><span class="bot-av">${icon('lynx')}</span><input name="text" required placeholder="Demandez à Lynx : « vérifie tous les posts de cette semaine et dis-moi quoi revoir »"><button class="btn primary">${icon('send')}Envoyer</button></form>
 ${alertsHtml}
 <div class="kpis">${kpi('calendar', k.today, 'posts aujourd’hui', '', '/planning')}${kpi('posts', k.week, 'posts cette semaine', '', '/posts')}
