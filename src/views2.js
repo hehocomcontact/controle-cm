@@ -1,0 +1,270 @@
+// Écrans v4 : planning éditorial IA, stratégie, feed Instagram, rapports, espace client, alertes.
+import { esc, icon, avatar, layout, pageHead, jobsPanel, md, clientBadge, thumb, when, kpi, empty } from './views.js';
+
+const NET = (n) => `<span class="net net-${esc(String(n).toLowerCase())}">${esc(n)}</span>`;
+const monthLabel = (m) => { const q = /^(\d{4})-T([1-4])$/.exec(m); if (q) return `${['1er', '2e', '3e', '4e'][q[2] - 1]} trimestre ${q[1]}`; return new Date(`${m}-01T12:00:00`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }); };
+export const periodLabel = monthLabel;
+const PRIO_TONE = { haute: 'rouge', moyenne: 'jaune', basse: 'gris' };
+const ED_STATUS = { propose: ['Proposé', 'gris'], garde: ['Retenu', 'vert'], ecarte: ['Écarté', 'rouge'], envoye: ['Dans Metricool', 'bleu'] };
+const OBJ = { notoriete: 'Notoriété', engagement: 'Engagement', conversion: 'Conversion', communaute: 'Communauté', recrutement: 'Recrutement' };
+
+// ---------------------------------------------------------------------------
+// Alertes d'anticipation (tableau de bord)
+// ---------------------------------------------------------------------------
+export function alertsPanel(alerts) {
+  if (!alerts.length) return '';
+  const tone = { haute: 'rouge', moyenne: 'jaune', info: 'bleu' };
+  return `<section class="panel alerts-panel"><div class="panel-head"><h2>${icon('bell')}Alertes d’anticipation</h2>
+<form method="post" action="/lynx/send" data-busy="Lynx prépare le brief…"><input type="hidden" name="text" value="Fais-moi le brief du matin : ce qui sort aujourd'hui et demain, ce qui n'est pas prêt, les retours clients à traiter, et par quoi je dois commencer. Ne lance pas de contrôle."><button class="btn sm">${icon('lynx')}Brief du matin avec Lynx</button></form></div>
+<ul class="alerts">${alerts.map((a) => `<li class="al ${tone[a.level]}"><span class="al-dot"></span><div class="grow"><b>${esc(a.title)}</b><small>${esc(a.detail)}</small></div>${a.href ? `<a class="btn ghost sm" href="${esc(a.href)}">${esc(a.cta || 'Voir')}</a>` : ''}</li>`).join('')}</ul></section>`;
+}
+
+// ---------------------------------------------------------------------------
+// Planning éditorial IA
+// ---------------------------------------------------------------------------
+export function editorialListPage({ user, brands, plans, months, jobs, flash, preset = {} }) {
+  const allNets = [...new Set(brands.flatMap((b) => JSON.parse(b.networks || '[]')))].sort();
+  return layout('Planning éditorial IA', user, `${pageHead('Planning éditorial IA', 'L’IA propose le calendrier du mois à partir de la fiche, de 12 mois d’historique et des temps forts. Vous ajustez, puis vous envoyez en brouillons dans Metricool.')}
+${jobsPanel(jobs)}
+<form method="post" action="/editorial" class="panel ed-form" data-busy="Lancement…">
+<div class="panel-head"><h2>${icon('sparkles')}Nouveau planning</h2></div>
+<div class="form-row">
+<label><span class="lbl">Client</span><select name="blog_id" required>${brands.map((b) => `<option value="${esc(b.blog_id)}" ${preset.blog_id === b.blog_id ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}</select></label>
+<label><span class="lbl">Mois</span><select name="month">${months.map((m, i) => `<option value="${m}" ${i === 1 ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select></label>
+<label><span class="lbl">Posts / semaine</span><input type="number" name="per_week" min="1" max="21" value="3"></label>
+</div>
+<label><span class="lbl">Réseaux</span><small>Laissez vide pour prendre tous les réseaux du client.</small><div class="checks-row">${allNets.map((n) => `<label class="check"><input type="checkbox" name="networks" value="${esc(n)}">${NET(n)}</label>`).join('')}</div></label>
+<label><span class="lbl">Consigne (facultatif)</span><textarea name="brief" rows="2" placeholder="Ex. : mettre en avant la carte de Noël, un jeu concours la 2e semaine, pas de promo."></textarea></label>
+<div class="form-foot"><button class="btn primary">${icon('sparkles')}Générer le planning</button></div></form>
+<section class="panel"><div class="panel-head"><h2>Plannings</h2><span class="muted small">${plans.length}</span></div>
+${plans.length ? `<div class="table-wrap"><table><thead><tr><th>Client</th><th>Mois</th><th>Posts</th><th>Retenus</th><th>Dans Metricool</th><th>Créé</th></tr></thead><tbody>
+${plans.map((p) => `<tr data-href="/editorial/${p.id}"><td><span class="who">${avatar(p.brand_label, 'xs')}<b>${esc(p.brand_label)}</b></span></td><td>${monthLabel(p.month)}</td><td>${p.n}</td><td>${p.kept}</td><td>${p.sent}</td><td class="muted">${when(p.created_at)} · ${esc(p.author || '')}</td></tr>`).join('')}</tbody></table></div>`
+  : empty('pen', 'Aucun planning', 'Choisissez un client et un mois, l’IA prépare tout le calendrier.')}</section>`, flash, 'editorial');
+}
+
+export function editorialPage({ user, plan, brand, jobs, flash }) {
+  const d = plan.data;
+  const [y, m] = plan.month.split('-').map(Number);
+  const first = new Date(y, m - 1, 1); const nDays = new Date(y, m, 0).getDate();
+  const lead = (first.getDay() + 6) % 7;
+  const byDay = {};
+  for (const p of d.posts) (byDay[Number(p.date.slice(8, 10))] ||= []).push(p);
+  const cells = [...Array(lead).fill(null), ...Array.from({ length: nDays }, (_, i) => i + 1)];
+  const counts = Object.fromEntries(Object.keys(ED_STATUS).map((k) => [k, d.posts.filter((p) => p.statut === k).length]));
+  const sendable = d.posts.filter((p) => p.statut !== 'ecarte' && p.statut !== 'envoye').length;
+  return layout(`Planning ${brand.label}`, user, `<a class="back" href="/editorial">${icon('left')}Plannings</a>
+${pageHead(`${esc(brand.label)} · ${monthLabel(plan.month)}`, `${d.posts.length} posts proposés · ${counts.garde} retenus · ${counts.envoye} dans Metricool`,
+  `<a class="btn ghost" href="/editorial/${plan.id}/export.md">${icon('download')}Export</a>`)}
+${jobsPanel(jobs)}
+<div class="grid main-side">
+<section class="panel"><div class="panel-head"><h2>${icon('target')}Stratégie du mois</h2></div><p class="lead">${esc(d.strategie)}</p>
+<div class="pillars">${d.piliers.map((p) => `<div class="pillar"><div class="pillar-top"><b>${esc(p.nom)}</b><span>${p.part} %</span></div><div class="progress sm"><span class="high" style="width:${Math.min(100, p.part)}%"></span></div><small>${esc(p.pourquoi)}</small></div>`).join('')}</div></section>
+<section class="panel"><div class="panel-head"><h2>${icon('calendar')}Temps forts</h2></div>
+<ul class="mini-list plain">${d.temps_forts.map((t) => `<li><span class="date-chip">${esc(t.date.slice(8, 10))}/${esc(t.date.slice(5, 7))}</span><span class="grow"><b>${esc(t.evenement)}</b><small>${esc(t.idee)}</small></span></li>`).join('') || '<li class="muted">—</li>'}</ul>
+${d.idees_bonus?.length ? `<h3>Idées en réserve</h3><ul class="checks">${d.idees_bonus.map((x) => `<li>${icon('sparkles')}${esc(x)}</li>`).join('')}</ul>` : ''}</section></div>
+<section class="panel"><div class="panel-head"><h2>Calendrier</h2><div class="legend">${Object.entries(ED_STATUS).map(([, [l, c]]) => `<span class="badge ${c}"><i></i>${l}</span>`).join('')}</div></div>
+<div class="month-grid"><div class="mg-head">${['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'].map((x) => `<span>${x}</span>`).join('')}</div>
+<div class="mg-body">${cells.map((n) => (n ? `<div class="mg-day"><b>${n}</b>${(byDay[n] || []).map((p) => `<a href="#idee-${p.id}" class="mg-item st-${p.statut}"><span>${esc(p.heure)}</span> ${esc(p.reseau.slice(0, 2).toUpperCase())} · ${esc(p.titre)}</a>`).join('')}</div>` : '<div class="mg-day off"></div>')).join('')}</div></div></section>
+<form id="send-form" method="post" action="/editorial/${plan.id}/envoyer" onsubmit="return confirm('Créer les posts cochés en BROUILLON dans Metricool ? Rien ne sera publié.')"></form>
+<section class="panel"><div class="panel-head"><h2>Les idées, une par une</h2>
+<div class="btn-group"><button class="btn primary" form="send-form" ${sendable ? '' : 'disabled'}>${icon('send')}Envoyer la sélection en brouillons dans Metricool</button></div></div>
+<p class="muted small">Cochez les idées à envoyer. Elles arrivent dans Metricool en <b>brouillon</b>, sans visuel : la CM ajoute le visuel (brief fourni) puis lance le circuit de validation client comme d’habitude.</p>
+<div class="ideas">${d.posts.map((p) => ideaCard(plan, p)).join('')}</div></section>`, flash, 'editorial');
+}
+
+function ideaCard(plan, p) {
+  const [l, c] = ED_STATUS[p.statut] || ED_STATUS.propose;
+  const base = `/editorial/${plan.id}/items/${p.id}`;
+  return `<article class="idea st-${p.statut}" id="idee-${p.id}">
+<div class="idea-head">${p.statut !== 'envoye' && p.statut !== 'ecarte' ? `<input type="checkbox" name="ids" value="${p.id}" form="send-form" ${p.statut === 'garde' ? 'checked' : ''}>` : ''}
+<span class="date-chip">${esc(p.date.slice(8, 10))}/${esc(p.date.slice(5, 7))} · ${esc(p.heure)}</span>${NET(p.reseau)}<span class="chip">${esc(p.format)}</span><span class="chip violet">${esc(OBJ[p.objectif] || p.objectif)}</span><span class="chip">${esc(p.pilier)}</span>
+<span class="badge ${c}"><i></i>${l}</span></div>
+<h3>${esc(p.titre)}</h3>
+<form method="post" action="${base}" class="idea-form">
+<div class="form-row"><label><span class="lbl">Date</span><input type="date" name="date" value="${esc(p.date)}"></label><label><span class="lbl">Heure</span><input type="time" name="heure" value="${esc(p.heure)}"></label>
+<label><span class="lbl">Réseau</span><input name="reseau" value="${esc(p.reseau)}"></label></div>
+<label><span class="lbl">Texte</span><textarea name="texte" rows="5">${esc(p.texte)}</textarea></label>
+<label><span class="lbl">Brief visuel</span><textarea name="brief_visuel" rows="2">${esc(p.brief_visuel)}</textarea></label>
+<p class="small muted">${icon('sparkles')}${esc(p.pourquoi)}</p>
+${p.metricool_id ? `<p class="small">Créé dans Metricool (brouillon) ${when(p.sent_at)}.</p>` : ''}
+${p.error ? `<div class="alert warn">${icon('alert')}${esc(p.error)}</div>` : ''}
+<div class="idea-actions"><button class="btn sm" name="action" value="save">${icon('check')}Enregistrer</button>
+<button class="btn sm" name="action" value="garde">${icon('thumbup')}Retenir</button><button class="btn ghost sm" name="action" value="ecarte">${icon('x')}Écarter</button>
+<span class="grow"></span><input name="instruction" placeholder="Consigne pour l’IA (ex. : plus court, angle humain)"><button class="btn sm" name="action" value="regen" data-busy="L’IA retravaille…">${icon('sparkles')}Retravailler</button></div>
+</form></article>`;
+}
+
+// ---------------------------------------------------------------------------
+// Onglets client : stratégie, feed, espace client
+// ---------------------------------------------------------------------------
+export function strategyBody({ brand, strategy, running }) {
+  const enc = encodeURIComponent(brand.blog_id);
+  const launch = `<form method="post" action="/clients/${enc}/strategy" data-busy="Lancement…"><button class="btn primary" ${running ? 'disabled' : ''}>${icon('sparkles')}${strategy ? 'Mettre à jour la stratégie' : 'Générer la stratégie'}</button></form>`;
+  if (!strategy) return `<section class="panel">${empty('target', 'Pas encore de stratégie', 'L’IA s’appuie sur la fiche, l’historique 12 mois, le journal et un audit web (avis Google, référencement local, visibilité dans ChatGPT et les autres IA).')}<div class="center">${launch}</div></section>`;
+  const s = strategy.data;
+  const prio = (x) => `<span class="chip ${PRIO_TONE[x] || 'gris'}">${esc(x)}</span>`;
+  return `<div class="panel-head"><p class="muted small">Mise à jour ${when(strategy.created_at)}${s.sources?.length ? ` · ${s.sources.length} source(s)` : ''}</p>${launch}</div>
+<div class="grid main-side"><section class="panel"><div class="panel-head"><h2>${icon('target')}Positionnement</h2></div><p class="lead">${esc(s.positionnement)}</p><h3>Diagnostic</h3><p>${esc(s.diagnostic)}</p></section>
+<section class="panel"><div class="panel-head"><h2>${icon('check')}Quick wins (cette semaine)</h2></div><ul class="checks">${s.quick_wins.map((x) => `<li>${icon('check')}${esc(x)}</li>`).join('')}</ul>
+<h3>À éviter</h3><ul class="checks neg">${s.a_eviter.map((x) => `<li>${icon('x')}${esc(x)}</li>`).join('')}</ul></section></div>
+<section class="panel"><div class="panel-head"><h2>Objectifs à 3 mois</h2></div><div class="table-wrap"><table><thead><tr><th>Objectif</th><th>KPI</th><th>Cible</th></tr></thead><tbody>${s.objectifs.map((o) => `<tr><td><b>${esc(o.objectif)}</b></td><td>${esc(o.kpi)}</td><td>${esc(o.cible_3_mois)}</td></tr>`).join('')}</tbody></table></div></section>
+<div class="grid two"><section class="panel"><div class="panel-head"><h2>Piliers de contenu</h2></div><div class="pillars">${s.piliers.map((p) => `<div class="pillar"><div class="pillar-top"><b>${esc(p.nom)}</b><span>${p.part} %</span></div><div class="progress sm"><span class="high" style="width:${Math.min(100, p.part)}%"></span></div><small>${esc(p.description)}</small></div>`).join('')}</div></section>
+<section class="panel"><div class="panel-head"><h2>Potentiel viral</h2></div><ul class="mini-list plain">${s.viralite.map((v) => `<li><span class="chip">${esc(v.format)}</span><span class="grow"><b>${esc(v.idee)}</b><small>${esc(v.pourquoi)}</small></span></li>`).join('')}</ul></section></div>
+<section class="panel"><div class="panel-head"><h2>Par réseau</h2></div><div class="grid three">${s.par_reseau.map((r) => `<div class="sub-card"><h3>${NET(r.reseau)} <span class="muted small">${esc(r.frequence)}</span></h3><p class="small"><b>Rôle :</b> ${esc(r.role)}</p><p class="small"><b>Formats :</b> ${esc(r.formats)}</p><p class="small">${esc(r.a_faire)}</p></div>`).join('')}</div></section>
+<div class="grid three"><section class="panel"><div class="panel-head"><h2>Conversion</h2></div><ul class="checks">${s.conversion.map((x) => `<li>${icon('check')}${esc(x)}</li>`).join('')}</ul></section>
+<section class="panel"><div class="panel-head"><h2>SEO local</h2></div><ul class="mini-list plain">${s.seo_local.map((x) => `<li>${prio(x.priorite)}<span class="grow"><b>${esc(x.action)}</b><small>${esc(x.detail)}</small></span></li>`).join('')}</ul></section>
+<section class="panel"><div class="panel-head"><h2>GEO (visibilité dans les IA)</h2></div><ul class="mini-list plain">${s.geo.map((x) => `<li>${prio(x.priorite)}<span class="grow"><b>${esc(x.action)}</b><small>${esc(x.constat)}</small></span></li>`).join('')}</ul></section></div>
+${s.sources?.length ? `<details class="small"><summary>Sources de l’audit web</summary><ul>${s.sources.map((u) => `<li><a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a></li>`).join('')}</ul></details>` : ''}`;
+}
+
+export function feedBody({ brand, tiles, review, fetchedAt, running, hasInstagram }) {
+  const enc = encodeURIComponent(brand.blog_id);
+  if (!hasInstagram) return `<section class="panel">${empty('grid', 'Pas d’Instagram', 'Ce client n’a pas de compte Instagram connecté dans Metricool.')}</section>`;
+  const probs = {};
+  for (const p of review?.data?.problemes || []) for (const c of p.cases) (probs[c] ||= []).push(p.probleme);
+  return `<div class="feed-layout"><section class="panel phone"><div class="ig-head">${avatar(brand.label, 'sm')}<b>${esc(brand.label)}</b></div>
+<div class="ig-grid">${tiles.map((t, i) => `<a class="ig-tile ${t.upcoming ? 'upcoming' : ''} ${probs[i + 1] ? 'flag' : ''}" ${t.href ? `href="${esc(t.href)}"` : ''} title="${esc(t.label)}${probs[i + 1] ? ` · ${esc(probs[i + 1].join(' / '))}` : ''}">${t.image ? `<img src="${esc(t.image)}" loading="lazy" alt="" onerror="this.remove()">` : '<span class="ig-empty">pas de visuel</span>'}<span class="ig-n">${i + 1}</span>${t.upcoming ? `<span class="ig-badge">À venir · ${esc(t.date)}</span>` : ''}</a>`).join('') || '<p class="muted pad">Aucun post Instagram trouvé.</p>'}</div></section>
+<div class="feed-side"><section class="panel"><div class="panel-head"><h2>${icon('grid')}Aperçu du feed</h2></div>
+<p class="small muted">Grille telle qu’elle apparaîtra : les posts <b>à venir</b> (planifiés dans Metricool) en haut, puis les derniers publiés${fetchedAt ? ` (lus ${when(fetchedAt)})` : ''}.</p>
+<div class="btn-group"><form method="post" action="/clients/${enc}/feed/refresh" data-busy="Lecture…"><button class="btn sm">${icon('refresh')}Relire les posts publiés</button></form>
+<form method="post" action="/clients/${enc}/feed/review" data-busy="Lancement…"><button class="btn primary sm" ${running || !tiles.length ? 'disabled' : ''}>${icon('sparkles')}Analyser la cohérence</button></form></div></section>
+${review ? `<section class="panel"><div class="panel-head"><h2>Revue du feed</h2><span class="score ${review.data.note >= 75 ? 'vert' : review.data.note >= 55 ? 'orange' : 'rouge'}"><b>${review.data.note}</b></span></div>
+<p class="lead">${esc(review.data.verdict)}</p><p class="small"><b>Palette :</b> ${esc(review.data.palette)}</p><p class="small"><b>Rythme :</b> ${esc(review.data.rythme)}</p>
+${review.data.problemes.length ? `<h3>À corriger</h3><ul class="checks neg">${review.data.problemes.map((p) => `<li>${icon('alert')}<span>${esc(p.probleme)} <small class="muted">cases ${p.cases.join(', ')}</small></span></li>`).join('')}</ul>` : ''}
+<h3>Recommandations</h3><ul class="checks">${review.data.recommandations.map((x) => `<li>${icon('check')}${esc(x)}</li>`).join('')}</ul>
+${review.data.points_forts.length ? `<h3>Points forts</h3><ul class="checks">${review.data.points_forts.map((x) => `<li>${icon('thumbup')}${esc(x)}</li>`).join('')}</ul>` : ''}
+<p class="muted small">${when(review.created_at)} · ${review.data.images} visuel(s) analysé(s)</p></section>` : ''}</div></div>`;
+}
+
+export function espaceBody({ brand, links, newLink }) {
+  const enc = encodeURIComponent(brand.blog_id);
+  return `${newLink ? `<div class="alert ok">${icon('link')}<div><b>Lien d’accès créé.</b> Copiez-le maintenant, il ne sera plus affiché :<div class="copy-row"><input readonly value="${esc(newLink)}" onclick="this.select()"><button class="btn sm" type="button" onclick="navigator.clipboard.writeText(this.previousElementSibling.value);this.textContent='Copié'">${icon('copy')}Copier</button></div></div></div>` : ''}
+<div class="grid main-side"><section class="panel"><div class="panel-head"><h2>${icon('user')}Espace client</h2></div>
+<p>Le client ouvre un lien personnel (sans mot de passe, valable 1 an, révocable) et retrouve :</p>
+<ul class="checks"><li>${icon('check')}les posts des 30 prochains jours, avec visuel et texte, à valider ou à commenter ;</li><li>${icon('check')}les rapports mensuels que vous avez publiés ;</li><li>${icon('check')}ses statistiques mois par mois.</li></ul>
+<p class="small muted">Ses validations et commentaires arrivent dans « Retours client » et alimentent l’apprentissage. Le statut de validation officiel reste celui de Metricool : la CM le reporte si besoin.</p>
+<form method="post" action="/clients/${enc}/espace" class="row add-row"><input name="label" required placeholder="Pour qui ? (ex. : Marie, gérante)"><button class="btn primary sm">${icon('plus')}Créer un lien d’accès</button></form></section>
+<section class="panel"><div class="panel-head"><h2>Liens actifs</h2></div>
+${links.length ? `<ul class="mini-list plain">${links.map((l) => `<li><span class="grow"><b>${esc(l.label)}</b><small>créé ${when(l.created_at)}${l.last_seen ? ` · vu ${when(l.last_seen)}` : ' · jamais ouvert'} · expire ${when(l.expires_at)}</small></span>
+<form method="post" action="/clients/${enc}/espace/${l.id}/revoke" onsubmit="return confirm('Révoquer ce lien ?')"><button class="btn ghost sm">${icon('x')}Révoquer</button></form></li>`).join('')}</ul>` : empty('link', 'Aucun lien', 'Créez un lien pour donner accès à ce client.')}</section></div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Rapports mensuels
+// ---------------------------------------------------------------------------
+export function reportsPage({ user, brands, reports, months, jobs, flash }) {
+  return layout('Rapports clients', user, `${pageHead('Rapports clients', 'Reporting mensuel ou trimestriel au format Héhocom, rédigé par l’IA à partir des statistiques Metricool. Vous relisez, vous publiez, puis vous l’envoyez au client.')}
+${jobsPanel(jobs)}
+<form method="post" action="/rapports" class="panel ed-form" data-busy="Lancement…"><div class="panel-head"><h2>${icon('sparkles')}Nouveau rapport</h2></div>
+<div class="form-row"><label><span class="lbl">Client</span><select name="blog_id"><option value="*">Tous mes clients (${brands.length})</option>${brands.map((b) => `<option value="${esc(b.blog_id)}">${esc(b.label)}</option>`).join('')}</select></label>
+<label><span class="lbl">Période</span><select name="month"><optgroup label="Mois">${months.filter((m) => !m.includes('T')).map((m) => `<option value="${m}">${monthLabel(m)}</option>`).join('')}</optgroup><optgroup label="Trimestres">${months.filter((m) => m.includes('T')).map((m) => `<option value="${m}">${monthLabel(m)}</option>`).join('')}</optgroup></select></label></div>
+<div class="form-foot"><button class="btn primary">${icon('sparkles')}Générer</button></div></form>
+<section class="panel"><div class="panel-head"><h2>Rapports</h2><input class="filter" data-filter="#rep" placeholder="Filtrer…"></div>
+${reports.length ? `<div class="table-wrap"><table id="rep"><thead><tr><th>Client</th><th>Période</th><th>Posts</th><th>Interactions</th><th>Statut</th><th>Créé</th></tr></thead><tbody>
+${reports.map((r) => `<tr data-href="/rapports/${r.id}"><td><span class="who">${avatar(r.brand_label, 'xs')}<b>${esc(r.brand_label)}</b></span></td><td>${monthLabel(r.month)}</td><td>${r.stats.cur?.total?.posts ?? 0}</td><td>${r.stats.cur?.total?.interactions ?? 0}${r.stats.cur?.total?.taux != null ? ` · ${r.stats.cur.total.taux} %` : ''}</td>
+<td>${r.status === 'publie' ? '<span class="badge vert"><i></i>Publié</span>' : '<span class="badge gris"><i></i>Brouillon</span>'}</td><td class="muted">${when(r.created_at)}</td></tr>`).join('')}</tbody></table></div>`
+  : empty('file', 'Aucun rapport', 'Générez le rapport du mois dernier pour un client ou pour tous.')}</section>`, flash, 'reports');
+}
+
+const evo = (a, b) => (b ? `${a >= b ? '+' : ''}${Math.round(((a - b) / b) * 100)} %` : '');
+const fmtN = (n) => (n >= 10000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1).replace('.', ',')}K` : String(n ?? 0));
+const NET_LABEL = { instagram: 'Instagram', facebook: 'Facebook', linkedin: 'LinkedIn', tiktok: 'TikTok', youtube: 'YouTube', pinterest: 'Pinterest', threads: 'Threads', bluesky: 'Bluesky', twitter: 'X' };
+const netName = (n) => NET_LABEL[n] || n;
+
+/**
+ * Corps du rapport, sur le modèle des reportings Héhocom : couverture, objectifs, planning, données par réseau,
+ * meilleures publications, axes d'amélioration, remerciements. Une « page » par section (impression = PDF paysage).
+ */
+export function reportBody({ report, brand }) {
+  const d = report.data, st = report.stats, cur = st.cur, prev = st.prev || {};
+  const months = cur.months || [report.month];
+  const first = months[0], last = months[months.length - 1];
+  const range = `Du 01/${first.slice(5, 7)}/${first.slice(0, 4)} au ${new Date(Number(last.slice(0, 4)), Number(last.slice(5, 7)), 0).getDate()}/${last.slice(5, 7)}/${last.slice(0, 4)}`;
+  const foot = `<div class="rp-foot"><span>REPORTING SOCIAL MEDIA</span><span>${esc(brand.label.toUpperCase())} x HÉHOCOM</span></div>`;
+  const page = (title, sub, inner, cls = '') => `<section class="rp-page ${cls}"><div class="rp-top"><div><h2>${title}</h2>${sub ? `<h3>${sub}</h3>` : ''}</div><span class="rp-logo">hc.</span></div>${inner}${foot}</section>`;
+  const divider = (n, t) => `<section class="rp-page rp-dark rp-divider"><span class="rp-logo">hc.</span><div class="rp-num">${n}.</div><h2>${t}</h2>${foot}</section>`;
+  // Planning : calendrier de chaque mois avec les posts publiés.
+  const planning = months.map((m) => {
+    const [y, mo] = m.split('-').map(Number); const nDays = new Date(y, mo, 0).getDate(); const lead = (new Date(y, mo - 1, 1).getDay() + 6) % 7;
+    const by = {}; for (const p of (st.planning || []).filter((x) => String(x.date).startsWith(m))) (by[Number(String(p.date).slice(8, 10))] ||= []).push(p);
+    const cells = [...Array(lead).fill(0), ...Array.from({ length: nDays }, (_, i) => i + 1)];
+    return page(`PLANNING ${monthLabel(m).split(' ')[0].toUpperCase()}`, 'Contenus publiés', `<div class="rp-cal">${['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'].map((x) => `<b>${x}</b>`).join('')}${cells.map((n) => (n ? `<div><small>${n}</small>${(by[n] || []).slice(0, 2).map((p) => `<span class="rp-post">${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy" onerror="this.remove()">` : ''}<em>${esc(netName(p.network))}${p.type === 'reels' ? ' · reel' : ''}</em></span>`).join('')}</div>` : '<div class="off"></div>')).join('')}</div>`);
+  }).join('');
+  let sec = 2;
+  const nets = cur.per.map((n) => {
+    const txt = d.par_reseau.find((x) => x.reseau === n.reseau) || {};
+    const p = (prev.per || []).find((x) => x.reseau === n.reseau) || {};
+    const days = n.days || cur.days || {};
+    const maxI = Math.max(1, ...Object.values(days));
+    const dayKeys = Object.keys(days).sort();
+    const perPost = n.posts ? Math.round(n.interactions / n.posts) : 0;
+    sec++;
+    return divider(String(sec).padStart(2, '0'), `DONNÉES ${netName(n.reseau).toUpperCase()}`)
+      + (!n.portee && !n.vues ? '' : page(netName(n.reseau).toUpperCase(), 'Performances · vues et portée', `<div class="rp-kpis"><div class="rp-kpi"><b>${fmtN(n.portee_moy)}</b><span>personnes touchées en moyenne par publication</span></div><div class="rp-kpi"><b>${fmtN(n.vues || n.portee)}</b><span>${n.vues ? 'vues cumulées' : 'portée cumulée'}${p.posts ? ` · ${evo(n.vues || n.portee, p.vues || p.portee)} vs période précédente` : ''}</span></div><div class="rp-kpi"><b>${n.posts}</b><span>publications</span></div></div>
+<p class="rp-text">${esc(txt.portee || '')}</p><p class="rp-note">📌 Portée : nombre total de personnes ayant vu votre publication. Vue : nombre de fois où le contenu a été visionné.</p>`))
+      + page(netName(n.reseau).toUpperCase(), n.taux != null ? 'Taux d’engagement' : 'Engagement', `<div class="rp-kpis">${(n.mois || []).map((mm) => `<div class="rp-kpi ${mm.taux >= 4 ? 'good' : ''}"><b>${mm.taux != null ? `${String(mm.taux).replace('.', ',')} %` : `${mm.posts ? Math.round(mm.interactions / mm.posts) : 0}<small> / post</small>`}</b><span>${monthLabel(mm.month)} · ${mm.posts} post(s)</span></div>`).join('')}${(n.mois || []).length > 1 ? `<div class="rp-kpi hl"><b>${n.taux != null ? `${String(n.taux).replace('.', ',')} %` : '—'}</b><span>sur la période</span></div>` : ''}${n.taux == null ? `<div class="rp-kpi"><b>${perPost}</b><span>interactions en moyenne par publication</span></div>` : ''}</div>
+<p class="rp-text">${esc(txt.engagement || '')}</p><p class="rp-note">${n.taux == null ? 'Portée non communiquée par ce réseau : le taux d’engagement ne peut pas être calculé. ' : ''}NB : un bon taux d’engagement est de 3 %, au-delà de 4 % on estime que c’est excellent en fonction du nombre d’abonnés sur le compte.</p>`)
+      + page(netName(n.reseau).toUpperCase(), 'Interactions organiques', `<div class="rp-spark">${dayKeys.map((k) => `<span title="${k} : ${days[k]}" style="height:${(days[k] / maxI) * 100}%"></span>`).join('')}</div><div class="rp-kpis"><div class="rp-kpi"><b>${fmtN(n.interactions)}</b><span>interactions${p.interactions ? ` · ${evo(n.interactions, p.interactions)}` : ''}</span></div></div><p class="rp-text">${esc(txt.interactions || '')}</p>`);
+  }).join('');
+  const top = st.top || [];
+  return `<div class="report">
+<section class="rp-page rp-dark rp-cover"><span class="rp-brand">héhocom.</span><h1>REPORTING<br><span class="outline">SOCIAL MEDIA</span></h1><p class="rp-client">${esc(brand.label.toUpperCase())}</p><p class="rp-range">${range}</p></section>
+${divider('01', 'CONTEXTE &amp; OBJECTIF')}
+${page('CONTEXTE', '&amp; objectifs', `<div class="rp-goals">${d.objectifs.slice(0, 3).map((o, i) => `<div class="rp-goal"><span class="rp-circle">0${i + 1}</span><b>${esc(o.titre)}</b><p>${esc(o.texte)}</p></div>`).join('')}</div><p class="rp-text">${esc(d.resume)}</p>`)}
+${divider('02', 'PLANNING')}
+${planning}
+${nets}
+${divider(String(++sec).padStart(2, '0'), 'PERFORMANCES CONTENUS')}
+${page('PERFORMANCES CONTENUS', 'Meilleures publications', `<table class="rp-table"><thead><tr><th></th><th>Publication</th><th>Date</th><th>Portée</th><th>Vues</th><th>Interactions</th><th>Taux d’engagement</th></tr></thead><tbody>${top.map((t, i) => `<tr><td>${t.image ? `<img src="${esc(t.image)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</td><td><small>${esc(netName(t.network))}${t.type === 'reels' ? ' · reel' : ''}</small><br>${esc(String(t.text).slice(0, 70))}${d.top_posts.find((x) => x.numero === i + 1) ? `<br><em>${esc(d.top_posts.find((x) => x.numero === i + 1).pourquoi)}</em>` : ''}</td><td>${esc(String(t.date).slice(0, 10).split('-').reverse().join('/'))}</td><td>${fmtN(t.portee)}</td><td>${fmtN(t.vues)}</td><td>${t.interactions}</td><td><b>${t.taux != null ? `${String(t.taux).replace('.', ',')} %` : '—'}</b></td></tr>`).join('')}</tbody></table>
+<p class="rp-text">${esc(d.commentaire_top)}</p><p class="rp-text"><b>${esc(d.reco_top)}</b></p>`)}
+${divider(String(++sec).padStart(2, '0'), 'AXES D’AMÉLIORATION')}
+${page('AXES', 'd’amélioration', `<ul class="rp-axes">${d.axes_amelioration.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${d.objectifs_suivants?.length ? `<h4>Objectifs de la période suivante</h4><ul class="rp-axes small">${d.objectifs_suivants.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`)}
+<section class="rp-page rp-dark rp-thanks"><span class="rp-logo">hc.</span><h1 class="outline">MERCI<br>DE VOTRE<br>ÉCOUTE.</h1><p>${esc(d.mot_agence)}</p>
+<div class="rp-contact"><b>${esc(st.author?.name || 'Héhocom')}</b><span>${esc(st.author?.email || '')}</span><span>hehocom.fr</span><span>55 Bd de la Mer, 83700 Saint-Raphaël</span></div></section>
+</div>`;
+}
+
+export function reportPage({ user, report, brand, shareUrl, flash }) {
+  const mail = shareUrl ? `mailto:?subject=${encodeURIComponent(`Votre reporting social media · ${monthLabel(report.month)}`)}&body=${encodeURIComponent(`Bonjour,\n\nVoici votre rapport social media de ${monthLabel(report.month)} :\n${shareUrl}\n\n${report.data.resume}\n\nBelle journée,\nL'équipe Hehocom`)}` : '';
+  return layout(`Rapport ${brand.label}`, user, `<a class="back" href="/rapports">${icon('left')}Rapports</a>
+<div class="panel rep-actions no-print"><div class="grow"><b>${report.status === 'publie' ? 'Publié' : 'Brouillon'}</b><small class="muted"> · relisez avant de publier. Le client ne voit rien tant que le rapport n’est pas publié.</small></div>
+<button class="btn sm" type="button" onclick="window.print()">${icon('download')}PDF</button>
+<form method="post" action="/rapports/${report.id}/regenerer" data-busy="Lancement…"><button class="btn sm">${icon('refresh')}Régénérer</button></form>
+${report.status === 'publie' ? `<div class="copy-row"><input readonly value="${esc(shareUrl)}" onclick="this.select()"><button class="btn sm" type="button" onclick="navigator.clipboard.writeText(this.previousElementSibling.value);this.textContent='Copié'">${icon('copy')}Copier le lien</button></div>
+<a class="btn primary sm" href="${esc(mail)}">${icon('send')}Envoyer par e-mail</a><form method="post" action="/rapports/${report.id}/depublier"><button class="btn ghost sm">Dépublier</button></form>`
+  : `<form method="post" action="/rapports/${report.id}/publier" onsubmit="return confirm('Publier ce rapport ? Il devient visible par le client (lien et espace client).')"><button class="btn primary sm">${icon('check')}Publier pour le client</button></form>`}</div>
+${reportBody({ report, brand })}`, flash, 'reports');
+}
+
+// ---------------------------------------------------------------------------
+// Pages publiques (client) : rapport partagé et espace client
+// ---------------------------------------------------------------------------
+const publicShell = (title, body) => `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>${esc(title)}</title><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="/style.css"></head>
+<body class="public"><div class="public-wrap">${body}<p class="muted small center">Hehocom · espace client</p></div></body></html>`;
+
+export const publicReportPage = ({ report, brand }) => publicShell(`Rapport ${brand.label}`, `<div class="panel">${reportBody({ report, brand })}</div>`);
+
+export function portalPage({ brand, posts, reports, stats, token, flash, tab }) {
+  const base = `/espace/${token}`;
+  const tabs = [['posts', 'Posts à valider', posts.filter((p) => !p.my).length], ['rapports', 'Rapports', reports.length], ['stats', 'Statistiques']];
+  let body = '';
+  if (tab === 'rapports') {
+    body = reports.length ? `<ul class="mini-list">${reports.map((r) => `<li><a href="${base}/rapports/${r.id}">${icon('file')}<span class="grow"><b>${monthLabel(r.month)}</b><small>${esc(r.data.titre)}</small></span>${icon('right')}</a></li>`).join('')}</ul>` : empty('file', 'Pas encore de rapport');
+  } else if (tab === 'stats') {
+    const max = Math.max(1, ...stats.map((s) => s.interactions));
+    body = stats.length ? `<div class="table-wrap"><table><thead><tr><th>Mois</th><th>Posts</th><th>Interactions</th><th></th></tr></thead><tbody>${stats.map((s) => `<tr><td>${monthLabel(s.month)}</td><td>${s.posts}</td><td>${s.interactions}</td><td style="width:40%"><div class="progress sm"><span class="high" style="width:${(s.interactions / max) * 100}%"></span></div></td></tr>`).join('')}</tbody></table></div>` : empty('chart', 'Statistiques bientôt disponibles', 'Elles apparaissent avec les rapports mensuels.');
+  } else {
+    body = posts.length ? `<div class="portal-posts">${posts.map((p) => `<article class="pp">${thumb(p, 'pp-img')}<div class="pp-body"><div class="small muted">${when(p.publication_date)} · ${JSON.parse(p.networks || '[]').map(NET).join(' ')} ${clientBadge(p.client_status)}</div>
+<p>${esc(p.text || '').replace(/\n/g, '<br>')}</p>${p.my ? `<div class="alert ${p.my.verdict === 'valide' ? 'ok' : 'warn'} small">${icon('check')}Votre retour : ${esc(p.my.verdict === 'valide' ? 'validé' : 'modification demandée')}${p.my.comment ? ` · « ${esc(p.my.comment)} »` : ''}</div>` : ''}
+<form method="post" action="${base}/posts/${encodeURIComponent(p.id)}" class="pp-form"><input name="comment" placeholder="Un commentaire ? (obligatoire pour demander une modification)">
+<button class="btn primary sm" name="verdict" value="valide">${icon('check')}Je valide</button><button class="btn sm" name="verdict" value="modifs">${icon('message')}Demander une modification</button></form></div></article>`).join('')}</div>` : empty('check', 'Rien à valider', 'Aucun post prévu dans les 30 prochains jours.');
+  }
+  return publicShell(`Espace ${brand.label}`, `<div class="portal-head">${avatar(brand.label, 'lg')}<div><small class="muted">Espace client</small><h1>${esc(brand.label)}</h1></div></div>
+${flash ? `<div class="flash">${icon('check')}<span>${esc(flash)}</span></div>` : ''}
+<nav class="tabs">${tabs.map(([k, l, n]) => `<a href="${base}?tab=${k}" class="${tab === k ? 'on' : ''}">${l}${n ? `<span>${n}</span>` : ''}</a>`).join('')}</nav>
+<section class="panel">${body}</section>`);
+}
+
+export const portalReportPage = ({ report, brand, token }) => publicShell(`Rapport ${brand.label}`, `<a class="back" href="/espace/${token}?tab=rapports">${icon('left')}Retour</a><div class="panel">${reportBody({ report, brand })}</div>`);
+export const portalGone = () => publicShell('Lien expiré', `<div class="panel">${empty('link', 'Lien invalide ou expiré', 'Demandez un nouveau lien à votre community manager.')}</div>`);

@@ -1,0 +1,197 @@
+// Planning éditorial IA (calendrier d'un mois pour un client) et revue du feed Instagram.
+import { betaJSONSchemaOutputFormat } from '@anthropic-ai/sdk/helpers/beta/json-schema';
+import { client, MODEL, AI_DEMO, loadImage } from './analyze.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const FALLBACK = { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
+async function call(params, parse = false) {
+  const f = (p) => (parse ? client.beta.messages.parse(p) : client.beta.messages.create(p));
+  try { return await f({ ...params, ...FALLBACK }); } catch (e) {
+    if (e?.status === 400 && /fallback/i.test(e.message || '')) return f(params);
+    throw e;
+  }
+}
+const check = (r) => {
+  if (r.stop_reason === 'refusal') throw new Error("L'IA a refusé cette demande.");
+  if (r.stop_reason === 'max_tokens') throw new Error("Réponse de l'IA trop longue, relancez avec moins de posts.");
+};
+
+export const FORMATS = ['post', 'carrousel', 'reel', 'story', 'video', 'article'];
+export const OBJECTIFS = ['notoriete', 'engagement', 'conversion', 'communaute', 'recrutement'];
+
+const PLAN_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['strategie', 'piliers', 'temps_forts', 'posts', 'idees_bonus'],
+  properties: {
+    strategie: { type: 'string', description: "Axe du mois en 3 phrases : objectif, angle, ce qu'on capitalise de l'historique." },
+    piliers: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['nom', 'part', 'pourquoi'],
+      properties: { nom: { type: 'string' }, part: { type: 'integer', description: '% des posts' }, pourquoi: { type: 'string' } } } },
+    temps_forts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['date', 'evenement', 'idee'],
+      properties: { date: { type: 'string', description: 'YYYY-MM-DD' }, evenement: { type: 'string' }, idee: { type: 'string' } } } },
+    posts: { type: 'array', items: { type: 'object', additionalProperties: false,
+      required: ['date', 'heure', 'reseau', 'format', 'pilier', 'objectif', 'titre', 'texte', 'brief_visuel', 'pourquoi'],
+      properties: {
+        date: { type: 'string', description: 'YYYY-MM-DD, dans le mois demandé' },
+        heure: { type: 'string', description: 'HH:MM, créneau qui marche le mieux pour ce réseau et ce client' },
+        reseau: { type: 'string', description: 'Un des réseaux gérés (instagram, facebook, linkedin, tiktok…)' },
+        format: { type: 'string', enum: FORMATS },
+        pilier: { type: 'string' },
+        objectif: { type: 'string', enum: OBJECTIFS },
+        titre: { type: 'string', description: 'Idée en 6 mots max' },
+        texte: { type: 'string', description: 'Légende prête à publier, au ton du client, avec emojis et hashtags si le client en utilise' },
+        brief_visuel: { type: 'string', description: 'Ce que le visuel doit montrer : sujet, cadrage, lumière, texte incrusté éventuel, à éviter' },
+        pourquoi: { type: 'string', description: "Pourquoi ce post, en s'appuyant sur l'historique ou un temps fort" },
+      } } },
+    idees_bonus: { type: 'array', items: { type: 'string' }, description: 'Idées en réserve (tendances, formats viraux adaptés à la marque).' },
+  },
+};
+
+const SYSTEM = `Tu es le meilleur community manager de France, stratège social media d'une agence. Tu construis le planning éditorial d'un mois pour un client.
+Principes :
+- Tu t'appuies sur ce qui a réellement marché pour ce client (historique, goûts appris, retours client) et tu évites ce qui a été refusé ou a sous-performé.
+- Mix de piliers et de formats adapté à chaque réseau (reels et carrousels sur Instagram, posts plus longs sur LinkedIn, etc.). Varie les sujets : pas deux posts identiques d'affilée.
+- Tu exploites les temps forts du mois (fêtes, saisons, événements du secteur ou de la ville) quand ils servent la marque.
+- Chaque légende est prête à publier, au ton du client (tutoiement/vouvoiement, emojis, hashtags comme dans la fiche), sans faute, avec un appel à l'action quand c'est pertinent. Rien d'inventé sur les offres ou les prix : si une info manque, écris [à compléter].
+- Tu ne programmes rien sur des dates où un post existe déjà pour le même réseau, sauf si le rythme le demande.
+Écris en français.`;
+
+/** Génère un planning. step(key, state, detail) : contexte, temps_forts, redaction. */
+export async function generateEditorial({ brand, profile, insight, learnings, feedback, existing, month, perWeek, networks, brief, step }) {
+  if (AI_DEMO) return demoPlan({ month, networks, perWeek, step });
+  const [y, m] = month.split('-').map(Number);
+  const monthLabel = new Date(y, m - 1, 1).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+
+  step('temps_forts', 'doing', 'recherche des temps forts du mois');
+  let events = '';
+  try {
+    const r = await call({
+      model: MODEL, max_tokens: 6000, output_config: { effort: 'low' },
+      tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 3, user_location: { type: 'approximate', country: 'FR' } }],
+      messages: [{ role: 'user', content: `Liste les temps forts de ${monthLabel} utiles pour la communication de « ${brand.label} » (identité : ${String(profile.identite || '').slice(0, 300) || 'à déduire du nom'} ; cibles : ${String(profile.cibles || '').slice(0, 150) || '?'}). Fêtes, journées mondiales pertinentes, événements locaux ou du secteur, saisonnalité. Liste courte avec dates, en français.` }],
+    });
+    events = r.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').slice(0, 6000);
+    step('temps_forts', 'done', `${(events.match(/\n/g) || []).length} ligne(s)`);
+  } catch (e) { step('temps_forts', 'skip', `recherche indisponible (${e.message.slice(0, 60)})`); }
+
+  step('redaction', 'doing', `${perWeek} post(s) / semaine sur ${networks.join(', ')}`);
+  const fiche = Object.entries(profile || {}).filter(([, v]) => String(v || '').trim()).map(([k, v]) => `- ${k} : ${v}`).join('\n') || '(fiche vide)';
+  const ins = insight ? JSON.stringify({ synthese: insight.synthese, par_reseau: insight.par_reseau, aime: insight.aime, aime_pas: insight.aime_pas,
+    formats_gagnants: insight.formats_gagnants, sujets_gagnants: insight.sujets_gagnants, moments: insight.moments, recommandations: insight.recommandations }).slice(0, 14000) : "(pas encore d'analyse de l'historique)";
+  const r = await call({
+    model: MODEL, max_tokens: 32000, system: SYSTEM,
+    output_config: { effort: 'medium', format: betaJSONSchemaOutputFormat(PLAN_SCHEMA) },
+    messages: [{ role: 'user', content: `CLIENT : ${brand.label}
+MOIS : ${monthLabel} (${month})
+RÉSEAUX À COUVRIR : ${networks.join(', ')}
+RYTHME : environ ${perWeek} post(s) par semaine au total
+CONSIGNE DE LA CM : ${brief || '(aucune)'}
+
+FICHE CLIENT :
+${fiche}
+
+ANALYSE DE L'HISTORIQUE :
+${ins}
+
+APPRENTISSAGES (journal) :
+${learnings.map((l) => `- [${l.kind}] ${l.text}`).join('\n') || '(aucun)'}
+
+DERNIERS RETOURS CLIENT :
+${feedback.map((f) => `- ${f.verdict || ''} : ${f.comment || ''}`).join('\n') || '(aucun)'}
+
+POSTS DÉJÀ PROGRAMMÉS CE MOIS-CI :
+${existing.map((p) => `- ${p.publication_date?.slice(0, 16)} ${p.networks} : ${String(p.text || '').slice(0, 120)}`).join('\n') || '(aucun)'}
+
+TEMPS FORTS TROUVÉS :
+${events || '(non disponibles, utilise le calendrier français)'}` }],
+  }, true);
+  check(r);
+  if (!r.parsed_output) throw new Error("Planning de l'IA illisible, relancez.");
+  const plan = r.parsed_output;
+  plan.posts = plan.posts.filter((p) => p.date?.startsWith(month)).sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure))
+    .map((p, i) => ({ ...p, id: i + 1, statut: 'propose' }));
+  step('redaction', 'done', `${plan.posts.length} post(s) proposés`);
+  return plan;
+}
+
+async function demoPlan({ month, networks, perWeek, step }) {
+  step('temps_forts', 'doing'); await sleep(600); step('temps_forts', 'done', 'mode démo');
+  step('redaction', 'doing'); await sleep(1200);
+  const [y, m] = month.split('-').map(Number);
+  const days = new Date(y, m, 0).getDate();
+  const n = Math.round(perWeek * days / 7);
+  const ideas = [['Coulisses du matin', 'coulisses', 'reel', 'engagement'], ['Produit star en gros plan', 'produit', 'post', 'conversion'],
+    ['Portrait de l’équipe', 'humain', 'carrousel', 'communaute'], ['Avis client du mois', 'preuve sociale', 'post', 'notoriete']];
+  const posts = Array.from({ length: n }, (_, i) => {
+    const [titre, pilier, format, objectif] = ideas[i % ideas.length];
+    const d = Math.min(days, 1 + Math.round(i * days / n));
+    return { id: i + 1, statut: 'propose', date: `${month}-${String(d).padStart(2, '0')}`, heure: i % 2 ? '18:30' : '11:45', reseau: networks[i % networks.length],
+      format, pilier, objectif, titre, texte: `${titre} ✨ Un exemple de légende générée en mode démo. Dites-nous en commentaire ce que vous en pensez ! #demo`,
+      brief_visuel: 'Photo lumineuse, lumière naturelle, sujet centré, pas de texte incrusté.', pourquoi: 'Mode démo : pilier qui marche dans l’historique.' };
+  });
+  step('redaction', 'done', `${posts.length} post(s) proposés`);
+  return { strategie: 'Mode démo : planning fictif pour tester l’écran.', piliers: [{ nom: 'coulisses', part: 30, pourquoi: 'meilleur engagement' }, { nom: 'produit', part: 40, pourquoi: 'conversion' }, { nom: 'humain', part: 30, pourquoi: 'communauté' }],
+    temps_forts: [{ date: `${month}-25`, evenement: 'Exemple de temps fort', idee: 'Post dédié' }], posts, idees_bonus: ['Tendance reel « avant / après »', 'Jeu concours de fin de mois'] };
+}
+
+/** Régénère une seule idée du planning à partir d'une consigne. */
+const ONE_SCHEMA = { type: 'object', additionalProperties: false, required: PLAN_SCHEMA.properties.posts.items.required, properties: PLAN_SCHEMA.properties.posts.items.properties };
+export async function regenerateItem({ brand, profile, plan, item, instruction }) {
+  if (AI_DEMO) { await sleep(800); return { ...item, texte: `${item.texte}\n(Version retravaillée en mode démo : ${instruction || 'sans consigne'})` }; }
+  const r = await call({
+    model: MODEL, max_tokens: 8000, system: SYSTEM,
+    output_config: { effort: 'medium', format: betaJSONSchemaOutputFormat(ONE_SCHEMA) },
+    messages: [{ role: 'user', content: `CLIENT : ${brand.label}
+FICHE : ${JSON.stringify(profile).slice(0, 6000)}
+STRATÉGIE DU MOIS : ${plan.strategie}
+AUTRES POSTS DU PLANNING : ${plan.posts.filter((p) => p.id !== item.id).map((p) => `${p.date} ${p.reseau} ${p.titre}`).join(' ; ').slice(0, 4000)}
+
+POST À RETRAVAILLER : ${JSON.stringify(item)}
+CONSIGNE DE LA CM : ${instruction || 'propose une meilleure idée pour ce créneau'}
+
+Rends le post retravaillé (même date sauf si la consigne dit autre chose).` }],
+  }, true);
+  check(r);
+  return { ...r.parsed_output, id: item.id, statut: 'propose' };
+}
+
+// ---------------------------------------------------------------------------
+// Revue du feed Instagram
+// ---------------------------------------------------------------------------
+const FEED_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['note', 'verdict', 'palette', 'rythme', 'points_forts', 'problemes', 'recommandations'],
+  properties: {
+    note: { type: 'integer', description: 'Cohérence du feed sur 100' },
+    verdict: { type: 'string', description: '2 phrases' },
+    palette: { type: 'string', description: 'Couleurs dominantes observées et écart avec la charte' },
+    rythme: { type: 'string', description: 'Alternance des types de visuels (produit, humain, texte, ambiance)' },
+    points_forts: { type: 'array', items: { type: 'string' } },
+    problemes: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['probleme', 'cases'],
+      properties: { probleme: { type: 'string' }, cases: { type: 'array', items: { type: 'integer' }, description: 'Numéros des cases concernées (1 = en haut à gauche)' } } } },
+    recommandations: { type: 'array', items: { type: 'string' }, description: 'Actions concrètes, en priorité sur les posts à venir' },
+  },
+};
+
+/** Revue visuelle du feed : `tiles` = [{ image, upcoming, label }] dans l'ordre d'affichage (plus récent en haut à gauche). */
+export async function reviewFeed({ brand, profile, tiles }) {
+  if (AI_DEMO) { await sleep(1000); return { note: 72, verdict: 'Mode démo : revue fictive.', palette: 'Tons chauds', rythme: 'Bonne alternance', points_forts: ['Lumière naturelle'], problemes: [{ probleme: 'Deux visuels texte côte à côte', cases: [1, 2] }], recommandations: ['Intercaler une photo humaine'], images: 0 }; }
+  const content = [{ type: 'text', text: `Feed Instagram de « ${brand.label} », affiché en grille de 3 colonnes. Les cases sont numérotées de gauche à droite et de haut en bas ; la case 1 est la plus récente. Les cases marquées « À VENIR » ne sont pas encore publiées : ce sont elles qu'on peut encore changer.
+Charte et fiche : ${['identite', 'charte', 'regles_visuelles', 'interdits', 'references'].map((k) => profile[k] ? `${k} : ${profile[k]}` : '').filter(Boolean).join(' | ').slice(0, 3000) || '(fiche vide)'}` }];
+  let n = 0;
+  for (const [i, t] of tiles.entries()) {
+    if (!t.image) continue;
+    const img = await loadImage(t.image);
+    if (!img.block) continue;
+    content.push({ type: 'text', text: `Case ${i + 1}${t.upcoming ? ' (À VENIR)' : ''} · ${t.label || ''}` }, img.block);
+    if (++n >= 15) break;
+  }
+  if (!n) throw new Error('Aucun visuel lisible dans le feed.');
+  const r = await call({
+    model: MODEL, max_tokens: 8000,
+    system: "Tu es directeur artistique social media. Tu juges la cohérence visuelle d'un feed Instagram vu comme une grille : palette, alternance, répétitions, lisibilité, respect de la charte. Sois concret et cite les cases. En français.",
+    output_config: { effort: 'medium', format: betaJSONSchemaOutputFormat(FEED_SCHEMA) },
+    messages: [{ role: 'user', content }],
+  }, true);
+  check(r);
+  return { ...r.parsed_output, images: n };
+}

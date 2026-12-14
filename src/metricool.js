@@ -257,3 +257,52 @@ export async function updateScheduledPost(blogId, raw) {
   if (!res.ok) throw new Error(`Metricool : HTTP ${res.status} ${body.slice(0, 300)}`);
   try { return JSON.parse(body); } catch { return { ok: true }; }
 }
+
+/**
+ * Crée un post dans Metricool (POST /v2/scheduler/posts). Utilisé pour envoyer les idées du planning éditorial
+ * en BROUILLON (draft: true, autoPublish: false) : rien n'est publié, la CM finalise dans Metricool.
+ */
+export async function createDraftPost(blogId, { dateTime, timezone, text, network, media = [] }) {
+  if (DEMO) return { demo: true, id: `demo-draft-${Date.now()}` };
+  const url = new URL(`${BASE}/v2/scheduler/posts`);
+  url.searchParams.set('blogId', blogId);
+  url.searchParams.set('userId', USER_ID);
+  url.searchParams.set('integrationSource', 'control-cm');
+  const body = { publicationDate: { dateTime, timezone: timezone || 'Europe/Paris' }, text, providers: [{ network }], autoPublish: false, draft: true, shortener: false,
+    ...(media.length ? { media, saveExternalMediaFiles: true } : {}) };
+  const res = await fetch(url, { method: 'POST', headers: { 'X-Mc-Auth': TOKEN, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body) });
+  const out = await res.text();
+  if (!res.ok) throw new Error(`Metricool : HTTP ${res.status} ${out.slice(0, 300)}`);
+  try { const j = JSON.parse(out); return j.data || j; } catch { return { ok: true }; }
+}
+
+// ---------- Commentaires (Inbox Metricool : GET /v2/inbox/post-comments, un appel par réseau) ----------
+export const COMMENT_NETWORKS = ['instagram', 'facebook', 'linkedin', 'youtube', 'tiktok'];
+export async function fetchComments(brand, network) {
+  if (DEMO) {
+    if (network !== 'instagram') return [];
+    return [
+      { ext_id: `demo-c1-${brand.blog_id}`, network, author: 'julie.m', text: 'Vous êtes ouverts le 31 au soir ? 😍', created: new Date(Date.now() - 3600e3).toISOString(), post_text: 'Notre salle vous attend…', post_url: null },
+      { ext_id: `demo-c2-${brand.blog_id}`, network, author: 'marc_lyon', text: 'Super soirée hier, merci à toute l’équipe !', created: new Date(Date.now() - 7200e3).toISOString(), post_text: 'Nouvelle carte d’hiver…', post_url: null },
+      { ext_id: `demo-c3-${brand.blog_id}`, network, author: 'client.mecontent', text: 'Service très long samedi, 45 min pour un plat…', created: new Date(Date.now() - 9000e3).toISOString(), post_text: 'Nouvelle carte d’hiver…', post_url: null },
+    ];
+  }
+  const res = await mc('/v2/inbox/post-comments', { blogId: brand.blog_id, network });
+  const list = Array.isArray(res) ? res : res.data || res.comments || [];
+  const out = [];
+  const flat = (c, post) => {
+    const text = decode(pick(c, ['text', 'message', 'content', 'comment']) || '');
+    const id = pick(c, ['id', 'commentId', 'uuid']);
+    if (text && id != null) out.push({ ext_id: `${network}-${id}`, network, text,
+      author: String(pick(c, ['author.name', 'author.username', 'from.name', 'from.username', 'userName', 'username', 'author']) || '').slice(0, 80),
+      created: String(pick(c, ['created.dateTime', 'date.dateTime', 'createdAt', 'created', 'date', 'timestamp']) || ''),
+      post_text: decode((post ? pick(post, ['text', 'caption', 'message', 'content']) : pick(c, ['post.text', 'postText', 'postCaption'])) || '').slice(0, 300),
+      post_url: post ? pick(post, ['url', 'permalink', 'link', 'postUrl']) : pick(c, ['post.url', 'postUrl', 'permalink']) });
+    for (const r of c.replies || c.comments || []) if (r !== c) flat(r, post || c);
+  };
+  for (const item of list) {
+    if (Array.isArray(item.comments)) for (const c of item.comments) flat(c, item);
+    else flat(item, item.post || null);
+  }
+  return out;
+}

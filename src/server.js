@@ -3,8 +3,16 @@ import express from 'express';
 import cookieSession from 'cookie-session';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import multer from 'multer';
 import { db, now } from './db.js';
-import { updateScheduledPost } from './metricool.js';
+import { updateScheduledPost, createDraftPost, fetchComments, COMMENT_NETWORKS } from './metricool.js';
+import { LIB_DIR, storeFile, videoThumb, fileFromUrl, downloadToLibrary, kindOf, isAllowed, describeAsset, proposePosts, generateImage, generateVideo, suggestReplies } from './studio.js';
+import { mediaBody, studioListPage, studioPage, seasonsPage, commentsPage, commentsList } from './views3.js';
+import { generateEditorial, regenerateItem, reviewFeed } from './editorial.js';
+import { generateStrategy, generateReport, periodStats } from './strategy.js';
+import { alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel } from './views2.js';
 import { FAL_KEY, FAL_MODELS, MEDIA_DIR, planRetouch, falEdit, verifyRetouch } from './retouch.js';
 import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetchPublished } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
@@ -48,6 +56,8 @@ const auth = (req, res, next) => {
           SUM(p.unread_notes > 0) feedback
           FROM posts p ${LATEST} WHERE p.blog_id IN (${ph}) AND p.publication_date >= ? AND p.publication_date < ?`).get(...ids, yesterday(), soon);
       }
+      try { req.user.badges = { ...(req.user.badges || {}), alerts: computeAlerts(req.user).filter((a) => a.level === 'haute').length || null,
+        comments: ids.length ? db.prepare(`SELECT COUNT(*) n FROM comments WHERE status = 'nouveau' AND priorite = 'haute' AND blog_id IN (${ids.map(() => '?').join(',')})`).get(...ids).n || null : null }; } catch (e) { /* alertes indisponibles */ }
       req.user.jobs = recentJobs({ blogIds: ids, kinds: ['sync', 'analyze_batch'] }).filter((j) => j.status === 'running');
     } catch (e) { console.error('badges', e.message); }
   }
@@ -191,7 +201,7 @@ app.get('/', auth, (req, res) => {
   const feedback = ids.length ? db.prepare(`SELECT f.*, b.label AS brand_label FROM feedback f JOIN brands b ON b.blog_id = f.blog_id
     WHERE f.blog_id IN (${ph}) AND f.is_client = 1 ORDER BY f.created_at DESC LIMIT 6`).all(...ids) : [];
   const jobs = recentJobs({ blogIds: ids, kinds: ['sync', 'analyze_batch'] });
-  res.send(homePage({ user: req.user, k, todo, days, clientsAttention, feedback, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash }));
+  res.send(homePage({ user: req.user, k, todo, days, clientsAttention, feedback, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash, alertsHtml: alertsPanel(computeAlerts(req.user)) }));
 });
 
 /** Période de contrôle : semaine / mois / 3 mois (avec décalage), sinon « à venir ». */
@@ -753,6 +763,649 @@ function renderClient(req, res, extra = {}) {
 const clientGuard = (req, res, next) => (canSee(req.user, req.params.blogId) && getBrand(req.params.blogId) ? next() : res.status(404).send('Client introuvable'));
 const back = (req, tab) => `/clients/${encodeURIComponent(req.params.blogId)}${tab ? `?tab=${tab}` : ''}`;
 
+
+// =====================================================================================
+// v4 : planning éditorial IA, feed Instagram, alertes, stratégie, rapports, espace client
+// =====================================================================================
+db.exec(`
+CREATE TABLE IF NOT EXISTS editorial_plans (id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, month TEXT NOT NULL, brief TEXT, data TEXT NOT NULL, created_at TEXT NOT NULL, created_by INTEGER);
+CREATE TABLE IF NOT EXISTS strategies (id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL, created_by INTEGER);
+CREATE TABLE IF NOT EXISTS feed_cache (blog_id TEXT PRIMARY KEY, data TEXT NOT NULL, fetched_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS feed_reviews (id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL, created_by INTEGER);
+CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, month TEXT NOT NULL, data TEXT NOT NULL, stats TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'brouillon', share_token TEXT UNIQUE, created_at TEXT NOT NULL, created_by INTEGER, published_at TEXT);
+CREATE TABLE IF NOT EXISTS client_links (id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, label TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL,
+  created_at TEXT NOT NULL, created_by INTEGER, expires_at TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, last_seen TEXT);
+`);
+const ym = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+const brandNets = (b) => JSON.parse(b.networks || '[]');
+
+// ---------- Alertes d'anticipation ----------
+/** Temps forts récurrents (mois-jour) utiles à la plupart des clients. */
+const SEASONS = [['01-01', 'Nouvel An'], ['01-06', 'Épiphanie (galette)'], ['01-14', 'Soldes d’hiver'], ['02-02', 'Chandeleur'], ['02-14', 'Saint-Valentin'],
+  ['03-08', 'Journée des droits des femmes'], ['03-20', 'Printemps'], ['04-01', 'Poisson d’avril'], ['05-01', 'Fête du travail'], ['05-31', 'Fête des mères (fin mai)'],
+  ['06-21', 'Fête de la musique'], ['06-24', 'Soldes d’été'], ['07-14', 'Fête nationale'], ['09-01', 'Rentrée'], ['10-31', 'Halloween'],
+  ['11-27', 'Black Friday'], ['12-01', 'Début des fêtes de fin d’année'], ['12-24', 'Réveillon de Noël'], ['12-25', 'Noël'], ['12-31', 'Réveillon du Nouvel An']];
+function upcomingSeasons(days = 21) {
+  const out = []; const t = new Date(); t.setHours(0, 0, 0, 0);
+  for (let i = 0; i <= days; i++) { const d = new Date(t.getTime() + i * 864e5); const k = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    for (const [md, label] of SEASONS) if (md === k) out.push({ date: d, days: i, label }); }
+  return out;
+}
+
+function computeAlerts(user) {
+  const ids = brandIdsOf(user); if (!ids.length) return [];
+  const ph = ids.map(() => '?').join(',');
+  const nowIso = new Date().toISOString().slice(0, 16);
+  const h = (n) => new Date(Date.now() + n * 3600e3).toISOString().slice(0, 16);
+  const q = (where, ...a) => db.prepare(`SELECT p.*, b.label AS brand_label FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
+    WHERE p.blog_id IN (${ph}) AND p.publication_date >= ? ${where} ORDER BY p.publication_date`).all(...ids, nowIso, ...a);
+  const out = [];
+  const names = (rows) => [...new Set(rows.map((r) => r.brand_label))].slice(0, 4).join(', ') + (new Set(rows.map((r) => r.brand_label)).size > 4 ? '…' : '');
+  const empties = q("AND p.publication_date < ? AND p.client_status <> 'publie' AND LENGTH(TRIM(COALESCE(p.text,''))) < 40", h(72));
+  if (empties.length) out.push({ level: 'haute', title: `${empties.length} post(s) sans texte rédigé dans les 3 jours`, detail: names(empties), href: empties.length === 1 ? `/posts/${encodeURIComponent(empties[0].id)}` : '/posts?p=semaine', cta: 'Rédiger' });
+  const refused = q("AND p.publication_date < ? AND p.client_status = 'refuse'", h(24 * 7));
+  if (refused.length) out.push({ level: 'haute', title: `${refused.length} post(s) refusé(s) par le client à reprendre`, detail: names(refused), href: '/posts?client=refuse', cta: 'Reprendre' });
+  const unchecked = q("AND p.publication_date < ? AND a.id IS NULL AND p.client_status NOT IN ('publie')", h(36));
+  if (unchecked.length) out.push({ level: 'haute', title: `${unchecked.length} post(s) publiés d’ici 36 h sans contrôle IA`, detail: names(unchecked), href: '/posts?p=semaine&view=todo', cta: 'Contrôler' });
+  const waiting = q("AND p.publication_date < ? AND p.client_status = 'attente'", h(48));
+  if (waiting.length) out.push({ level: 'moyenne', title: `${waiting.length} post(s) toujours en attente du client à J-2`, detail: `Relancer : ${names(waiting)}`, href: '/posts?client=attente', cta: 'Voir' });
+  const notes = q('AND p.unread_notes > 0');
+  if (notes.length) out.push({ level: 'moyenne', title: `${notes.length} post(s) avec commentaire non lu`, detail: names(notes), href: '/posts?view=todo', cta: 'Lire' });
+  // Clients actifs le mois dernier sans rien de prévu sur 7 jours.
+  const active = db.prepare(`SELECT DISTINCT p.blog_id, b.label FROM posts p JOIN brands b ON b.blog_id = p.blog_id WHERE p.blog_id IN (${ph}) AND p.publication_date >= ? AND p.publication_date < ?`)
+    .all(...ids, new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), nowIso);
+  const planned = new Set(q('AND p.publication_date < ?', h(24 * 7)).map((r) => r.blog_id));
+  const idle = active.filter((c) => !planned.has(c.blog_id));
+  if (idle.length) out.push({ level: 'moyenne', title: `${idle.length} client(s) sans aucun post prévu les 7 prochains jours`, detail: idle.slice(0, 5).map((c) => c.label).join(', '), href: '/editorial', cta: 'Planifier' });
+  for (const s of upcomingSeasons(21)) {
+    const day = s.date.toISOString().slice(0, 10);
+    const covered = new Set(db.prepare(`SELECT DISTINCT blog_id FROM posts WHERE blog_id IN (${ph}) AND substr(publication_date,1,10) BETWEEN ? AND ?`)
+      .all(...ids, new Date(s.date.getTime() - 2 * 864e5).toISOString().slice(0, 10), day).map((r) => r.blog_id));
+    const missing = active.filter((c) => !covered.has(c.blog_id)).length;
+    if (missing) out.push({ level: 'info', title: `${s.label} ${s.days === 0 ? "aujourd'hui" : `dans ${s.days} jour(s)`} · ${missing} client(s) n’ont rien prévu autour`, detail: 'Créez le post dédié en un clic depuis les temps forts (visuel ou vidéo IA si besoin).', href: '/temps-forts', cta: 'Créer le post' });
+  }
+  return out;
+}
+
+// ---------- Planning éditorial ----------
+const nextMonths = (n = 4) => Array.from({ length: n }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + i); return ym(d); });
+const getPlan = (id) => { const r = db.prepare('SELECT * FROM editorial_plans WHERE id = ?').get(id); return r ? { ...r, data: JSON.parse(r.data) } : null; };
+const savePlan = (plan) => db.prepare('UPDATE editorial_plans SET data = ? WHERE id = ?').run(JSON.stringify(plan.data), plan.id);
+const planGuard = (req, res, next) => { const p = getPlan(req.params.id); if (!p || !canSee(req.user, p.blog_id)) return res.status(404).send('Planning introuvable'); req.plan = p; next(); };
+
+app.get('/editorial', auth, (req, res) => {
+  const brands = visibleBrands(req.user); const ids = brands.map((b) => b.blog_id);
+  const plans = ids.length ? db.prepare(`SELECT e.*, b.label AS brand_label, u.name AS author FROM editorial_plans e JOIN brands b ON b.blog_id = e.blog_id LEFT JOIN users u ON u.id = e.created_by
+    WHERE e.blog_id IN (${ids.map(() => '?').join(',')}) ORDER BY e.id DESC LIMIT 100`).all(...ids).map((p) => { const d = JSON.parse(p.data);
+    return { ...p, n: d.posts.length, kept: d.posts.filter((x) => x.statut === 'garde').length, sent: d.posts.filter((x) => x.statut === 'envoye').length }; }) : [];
+  res.send(editorialListPage({ user: req.user, brands, plans, months: nextMonths(), jobs: recentJobs({ blogIds: ids, kinds: ['editorial'] }), flash: res.locals.flash, preset: { blog_id: req.query.brand } }));
+});
+
+app.post('/editorial', auth, (req, res) => {
+  const blogId = String(req.body.blog_id || ''); const brand = getBrand(blogId);
+  if (!brand || !canSee(req.user, blogId)) return res.status(404).send('Client introuvable');
+  const month = nextMonths(6).includes(req.body.month) ? req.body.month : nextMonths()[1];
+  const perWeek = Math.min(21, Math.max(1, Number(req.body.per_week) || 3));
+  const asked = [].concat(req.body.networks || []).map(String);
+  const nets = asked.length ? brandNets(brand).filter((n) => asked.includes(n)) : brandNets(brand);
+  const networks = nets.length ? nets : brandNets(brand);
+  const brief = String(req.body.brief || '').slice(0, 1500); const uid = req.user.id;
+  const id = startJob({ kind: 'editorial', label: `Planning éditorial ${month} · ${brand.label}`, blogId, userId: uid,
+    steps: ['Contexte client (fiche, historique 12 mois, retours)', 'Temps forts du mois', 'Rédaction du planning'] }, async (job) => {
+    job.start(0);
+    const insight = latestInsight(blogId)?.data || null;
+    const learnings = activeLearnings(blogId).slice(0, 30).concat(activeLearnings(AGENCY).slice(0, 10));
+    const feedback = db.prepare("SELECT verdict, comment FROM feedback WHERE blog_id = ? AND is_client = 1 AND comment <> '' ORDER BY created_at DESC LIMIT 15").all(blogId);
+    const existing = db.prepare('SELECT publication_date, networks, text FROM posts WHERE blog_id = ? AND substr(publication_date,1,7) = ? ORDER BY publication_date').all(blogId, month);
+    job.done(0, `${insight ? 'historique analysé' : 'pas d’historique'} · ${learnings.length} apprentissage(s) · ${existing.length} post(s) déjà prévus`);
+    const keys = { temps_forts: 1, redaction: 2 };
+    const data = await generateEditorial({ brand, profile: getProfile(blogId), insight, learnings, feedback, existing, month, perWeek, networks, brief, step: (k, st, d) => job.set(keys[k], st, d) });
+    const pid = db.prepare('INSERT INTO editorial_plans (blog_id, month, brief, data, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(blogId, month, brief, JSON.stringify(data), now(), uid).lastInsertRowid;
+    return { message: `${data.posts.length} posts proposés.`, redirect: `/editorial/${pid}` };
+  });
+  res.redirect(`/editorial?job=${id}`);
+});
+
+app.get('/editorial/:id', auth, planGuard, (req, res) => {
+  res.send(editorialPage({ user: req.user, plan: req.plan, brand: getBrand(req.plan.blog_id), jobs: recentJobs({ kinds: ['editorial_item', 'editorial_send'] }).filter((j) => j.post_id === `plan-${req.plan.id}`), flash: res.locals.flash }));
+});
+
+app.post('/editorial/:id/items/:item', auth, planGuard, async (req, res) => {
+  const plan = req.plan; const item = plan.data.posts.find((p) => p.id === Number(req.params.item));
+  if (!item) return res.status(404).send('Idée introuvable');
+  const b = req.body;
+  if (item.statut !== 'envoye') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) item.date = b.date;
+    if (/^\d{2}:\d{2}$/.test(b.heure || '')) item.heure = b.heure;
+    if (b.reseau) item.reseau = String(b.reseau).trim().toLowerCase().slice(0, 30);
+    if (b.texte != null) item.texte = String(b.texte).slice(0, 5000);
+    if (b.brief_visuel != null) item.brief_visuel = String(b.brief_visuel).slice(0, 2000);
+  }
+  if (['garde', 'ecarte'].includes(b.action) && item.statut !== 'envoye') item.statut = b.action;
+  if (b.action === 'save' && item.statut === 'ecarte') item.statut = 'propose';
+  savePlan(plan);
+  if (b.action === 'regen' && item.statut !== 'envoye') {
+    const instruction = String(b.instruction || '').slice(0, 600);
+    const jid = startJob({ kind: 'editorial_item', label: `Idée « ${item.titre} » retravaillée`, blogId: plan.blog_id, postId: `plan-${plan.id}`, userId: req.user.id, steps: ['Réécriture par l’IA'] }, async (job) => {
+      job.start(0);
+      const fresh = getPlan(plan.id); const idx = fresh.data.posts.findIndex((p) => p.id === item.id);
+      const next = await regenerateItem({ brand: getBrand(plan.blog_id), profile: getProfile(plan.blog_id), plan: fresh.data, item: fresh.data.posts[idx], instruction });
+      fresh.data.posts[idx] = next; savePlan(fresh); job.done(0);
+      return { redirect: `/editorial/${plan.id}#idee-${item.id}` };
+    });
+    return res.redirect(`/editorial/${plan.id}?job=${jid}#idee-${item.id}`);
+  }
+  flash(req, b.action === 'garde' ? 'Idée retenue.' : b.action === 'ecarte' ? 'Idée écartée.' : 'Idée enregistrée.');
+  res.redirect(`/editorial/${plan.id}#idee-${item.id}`);
+});
+
+// Envoi des idées cochées en BROUILLONS Metricool (sur clic de la CM uniquement).
+app.post('/editorial/:id/envoyer', auth, planGuard, (req, res) => {
+  const plan = req.plan; const brand = getBrand(plan.blog_id);
+  const ids = [].concat(req.body.ids || []).map(Number);
+  const items = plan.data.posts.filter((p) => ids.includes(p.id) && p.statut !== 'envoye' && p.statut !== 'ecarte');
+  if (!items.length) { flash(req, 'Cochez au moins une idée.'); return res.redirect(`/editorial/${plan.id}`); }
+  const uid = req.user.id;
+  const jid = startJob({ kind: 'editorial_send', label: `Envoi de ${items.length} brouillon(s) dans Metricool · ${brand.label}`, blogId: plan.blog_id, postId: `plan-${plan.id}`, userId: uid, units: items.length,
+    steps: items.map((p) => `${p.date} ${p.heure} · ${p.reseau} · ${p.titre}`) }, async (job) => {
+    let ok = 0;
+    for (const [i, it] of items.entries()) {
+      job.start(i);
+      const fresh = getPlan(plan.id); const cur = fresh.data.posts.find((p) => p.id === it.id);
+      try {
+        const out = await createDraftPost(plan.blog_id, { dateTime: `${cur.date}T${cur.heure}:00`, timezone: brand.timezone, network: cur.reseau,
+          text: cur.texte, media: (cur.media || []).map((m) => (m.startsWith('/') ? APP_URL + m : m)) });
+        Object.assign(cur, { statut: 'envoye', metricool_id: String(out?.id ?? out?.uuid ?? 'ok'), sent_at: now(), sent_by: uid, error: null });
+        ok++; job.done(i, out?.demo ? 'mode démo : rien envoyé' : 'brouillon créé');
+      } catch (e) { cur.error = e.message.slice(0, 300); job.fail(i, e.message.slice(0, 140)); }
+      savePlan(fresh);
+    }
+    syncPosts(plan.blog_id).catch(() => {});
+    return { message: `${ok} brouillon(s) créé(s) dans Metricool.`, redirect: `/editorial/${plan.id}` };
+  });
+  res.redirect(`/editorial/${plan.id}?job=${jid}`);
+});
+
+app.get('/editorial/:id/export.md', auth, planGuard, (req, res) => {
+  const { data: d, month } = req.plan; const brand = getBrand(req.plan.blog_id);
+  const out = [`# Planning ${brand.label} · ${month}`, '', `## Stratégie`, d.strategie, '', '## Piliers', ...d.piliers.map((p) => `- **${p.nom}** (${p.part} %) : ${p.pourquoi}`), '',
+    '## Temps forts', ...d.temps_forts.map((t) => `- ${t.date} : ${t.evenement} → ${t.idee}`), '', '## Posts',
+    ...d.posts.flatMap((p) => [`### ${p.date} ${p.heure} · ${p.reseau} · ${p.titre}`, `*${p.format} · ${p.objectif} · ${p.pilier} · ${p.statut}*`, '', p.texte, '', `> Visuel : ${p.brief_visuel}`, ''])].join('\n');
+  res.type('text/markdown').attachment(`planning-${month}.md`).send(out);
+});
+
+// ---------- Onglets client : stratégie, feed, espace client ----------
+const latestStrategy = (blogId) => { const r = db.prepare('SELECT * FROM strategies WHERE blog_id = ? ORDER BY id DESC LIMIT 1').get(blogId); return r ? { ...r, data: JSON.parse(r.data) } : null; };
+const latestFeedReview = (blogId) => { const r = db.prepare('SELECT * FROM feed_reviews WHERE blog_id = ? ORDER BY id DESC LIMIT 1').get(blogId); return r ? { ...r, data: JSON.parse(r.data) } : null; };
+
+function feedTiles(brand) {
+  const upcoming = db.prepare(`SELECT id, publication_date, text, media FROM posts WHERE blog_id = ? AND networks LIKE '%instagram%' AND publication_date >= ?
+    AND client_status <> 'publie' ORDER BY publication_date DESC LIMIT 12`).all(brand.blog_id, new Date().toISOString().slice(0, 16));
+  const cache = db.prepare('SELECT * FROM feed_cache WHERE blog_id = ?').get(brand.blog_id);
+  let published = cache ? JSON.parse(cache.data) : [];
+  if (!published.length) published = db.prepare(`SELECT publication_date date, text, media, public_url url FROM posts WHERE blog_id = ? AND networks LIKE '%instagram%' AND client_status = 'publie' ORDER BY publication_date DESC LIMIT 18`)
+    .all(brand.blog_id).map((p) => ({ date: p.date, text: p.text, image: JSON.parse(p.media || '[]')[0], url: p.url }));
+  const tiles = [
+    ...upcoming.map((p) => ({ upcoming: true, image: JSON.parse(p.media || '[]')[0], label: String(p.text || '').slice(0, 80), date: String(p.publication_date).slice(8, 10) + '/' + String(p.publication_date).slice(5, 7), href: `/posts/${encodeURIComponent(p.id)}` })),
+    ...published.slice(0, 18).map((p) => ({ upcoming: false, image: p.image, label: String(p.text || '').slice(0, 80), href: p.url || '' })),
+  ].slice(0, 24);
+  return { tiles, fetchedAt: cache?.fetched_at };
+}
+async function refreshFeed(brand) {
+  const { posts } = await fetchPublished({ ...brand, networks: JSON.stringify(['instagram']) }, 3);
+  const list = posts.filter((p) => p.network === 'instagram').sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 18)
+    .map((p) => ({ date: p.date, text: p.text, image: p.image, url: p.url }));
+  db.prepare('INSERT INTO feed_cache (blog_id, data, fetched_at) VALUES (?, ?, ?) ON CONFLICT(blog_id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at').run(brand.blog_id, JSON.stringify(list), now());
+  return list.length;
+}
+
+app.get('/clients/:blogId', auth, clientGuard, async (req, res, next) => {
+  const tab = req.query.tab; const brand = getBrand(req.params.blogId);
+  const running = (k) => !!runningJob(k, brand.blog_id);
+  if (tab === 'strategie') return renderClient(req, res, { extraBody: strategyBody({ brand, strategy: latestStrategy(brand.blog_id), running: running('strategy') }) });
+  if (tab === 'feed') {
+    const hasInstagram = brandNets(brand).includes('instagram');
+    if (hasInstagram && !db.prepare('SELECT 1 FROM feed_cache WHERE blog_id = ?').get(brand.blog_id)) { try { await refreshFeed(brand); } catch (e) { console.error('feed', e.message); } }
+    const { tiles, fetchedAt } = feedTiles(brand);
+    return renderClient(req, res, { extraBody: feedBody({ brand, tiles, fetchedAt, review: latestFeedReview(brand.blog_id), running: running('feed_review'), hasInstagram }) });
+  }
+  if (tab === 'medias') return renderClient(req, res, { extraBody: mediaBody({ brand, assets: clientAssets(brand.blog_id), falReady: !!FAL_KEY }), jobs: recentJobs({ blogIds: [brand.blog_id], kinds: ['media', 'studio'] }).filter((j) => j.blog_id === brand.blog_id) });
+  if (tab === 'commentaires') {
+    const list = listComments([brand.blog_id]);
+    return renderClient(req, res, { extraBody: `<div class="panel-head"><p class="muted small">${list.length} commentaire(s) à traiter · l’IA classe et propose une réponse.</p><form method="post" action="/commentaires/sync" data-busy="Récupération…"><input type="hidden" name="brand" value="${brand.blog_id.replace(/"/g, '')}"><button class="btn primary sm">Récupérer les commentaires</button></form></div><section class="panel">${commentsList(list)}</section>` });
+  }
+  if (tab === 'espace' && req.user.role !== 'cm') {
+    const links = db.prepare('SELECT * FROM client_links WHERE blog_id = ? AND revoked = 0 AND expires_at > ? ORDER BY id DESC').all(brand.blog_id, now());
+    const newLink = req.session.newLink?.blog_id === brand.blog_id ? req.session.newLink.url : null; delete req.session.newLink;
+    return renderClient(req, res, { extraBody: espaceBody({ brand, links, newLink }) });
+  }
+  next();
+});
+
+app.post('/clients/:blogId/strategy', auth, clientGuard, (req, res) => {
+  const blogId = req.params.blogId; const brand = getBrand(blogId); const uid = req.user.id;
+  const id = runningJob('strategy', blogId)?.id || startJob({ kind: 'strategy', label: `Stratégie du compte · ${brand.label}`, blogId, userId: uid,
+    steps: ['Audit web : avis, référencement local, visibilité dans les IA', 'Rédaction de la stratégie'] }, async (job) => {
+    const stats = db.prepare(`SELECT COUNT(*) posts, SUM(client_status = 'refuse') refus, SUM(client_status = 'valide') valides FROM posts WHERE blog_id = ?`).get(blogId);
+    const keys = { web: 0, redaction: 1 };
+    const data = await generateStrategy({ brand, profile: getProfile(blogId), insight: latestInsight(blogId)?.data || null, learnings: activeLearnings(blogId).slice(0, 30), stats, step: (k, st, d) => job.set(keys[k], st, d) });
+    db.prepare('INSERT INTO strategies (blog_id, data, created_at, created_by) VALUES (?, ?, ?, ?)').run(blogId, JSON.stringify(data), now(), uid);
+    return { redirect: `/clients/${encodeURIComponent(blogId)}?tab=strategie` };
+  });
+  res.redirect(`${back(req, 'strategie')}&job=${id}`);
+});
+
+app.post('/clients/:blogId/feed/refresh', auth, clientGuard, async (req, res) => {
+  try { const n = await refreshFeed(getBrand(req.params.blogId)); flash(req, `${n} post(s) Instagram publiés relus.`); } catch (e) { flash(req, `Lecture impossible : ${e.message.slice(0, 120)}`); }
+  res.redirect(back(req, 'feed'));
+});
+app.post('/clients/:blogId/feed/review', auth, clientGuard, (req, res) => {
+  const blogId = req.params.blogId; const brand = getBrand(blogId); const uid = req.user.id;
+  const id = runningJob('feed_review', blogId)?.id || startJob({ kind: 'feed_review', label: `Revue du feed Instagram · ${brand.label}`, blogId, userId: uid, steps: ['Chargement des visuels', 'Analyse de la cohérence par l’IA'] }, async (job) => {
+    job.start(0); const { tiles } = feedTiles(brand); job.done(0, `${tiles.length} case(s)`);
+    job.start(1); const data = await reviewFeed({ brand, profile: getProfile(blogId), tiles }); job.done(1, `note ${data.note}/100`);
+    db.prepare('INSERT INTO feed_reviews (blog_id, data, created_at, created_by) VALUES (?, ?, ?, ?)').run(blogId, JSON.stringify(data), now(), uid);
+    return { redirect: `/clients/${encodeURIComponent(blogId)}?tab=feed` };
+  });
+  res.redirect(`${back(req, 'feed')}&job=${id}`);
+});
+
+const hashToken = (t) => crypto.createHash('sha256').update(t).digest('hex');
+app.post('/clients/:blogId/espace', auth, clientGuard, role('admin', 'responsable'), (req, res) => {
+  const token = crypto.randomBytes(24).toString('base64url');
+  db.prepare('INSERT INTO client_links (blog_id, label, token_hash, created_at, created_by, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(req.params.blogId, String(req.body.label || 'Client').slice(0, 80), hashToken(token), now(), req.user.id, new Date(Date.now() + 365 * 864e5).toISOString());
+  req.session.newLink = { blog_id: req.params.blogId, url: `${APP_URL}/espace/${token}` };
+  res.redirect(back(req, 'espace'));
+});
+app.post('/clients/:blogId/espace/:id/revoke', auth, clientGuard, role('admin', 'responsable'), (req, res) => {
+  db.prepare('UPDATE client_links SET revoked = 1 WHERE id = ? AND blog_id = ?').run(req.params.id, req.params.blogId);
+  flash(req, 'Lien révoqué.'); res.redirect(back(req, 'espace'));
+});
+
+// ---------- Rapports clients (mois « YYYY-MM » ou trimestre « YYYY-Tn ») ----------
+const periodMonths = (per) => { const q = /^(\d{4})-T([1-4])$/.exec(per); if (q) return [0, 1, 2].map((i) => `${q[1]}-${String((Number(q[2]) - 1) * 3 + 1 + i).padStart(2, '0')}`); return [per]; };
+const prevPeriod = (per) => { const q = /^(\d{4})-T([1-4])$/.exec(per); if (q) return Number(q[2]) === 1 ? `${Number(q[1]) - 1}-T4` : `${q[1]}-T${Number(q[2]) - 1}`;
+  const [y, m] = per.split('-').map(Number); return ym(new Date(y, m - 2, 1)); };
+const lastPeriods = () => { const out = []; for (let i = 0; i < 6; i++) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1 - i); out.push(ym(d)); }
+  const d = new Date(); let q = Math.floor(d.getMonth() / 3); let y = d.getFullYear(); for (let i = 0; i < 4; i++) { q--; if (q < 0) { q = 3; y--; } out.push(`${y}-T${q + 1}`); } return out; };
+const getReport = (id) => { const r = db.prepare('SELECT * FROM reports WHERE id = ?').get(id); return r ? { ...r, data: JSON.parse(r.data), stats: JSON.parse(r.stats) } : null; };
+const reportGuard = (req, res, next) => { const r = getReport(req.params.id); if (!r || !canSee(req.user, r.blog_id)) return res.status(404).send('Rapport introuvable'); req.report = r; next(); };
+
+async function buildReport(blogId, period, uid, rep = () => {}) {
+  const brand = getBrand(blogId);
+  const curM = periodMonths(period), prevM = periodMonths(prevPeriod(period));
+  const [y, m] = prevM[0].split('-').map(Number);
+  const months = (Date.now() - new Date(y, m - 1, 1).getTime()) / (30.5 * 864e5) + 0.2;
+  rep('stats', 'doing');
+  const { posts, errors } = await fetchPublished(brand, months);
+  const cur = periodStats(posts, curM), prev = periodStats(posts, prevM);
+  const top = [...cur.list].sort((a, b) => (b.taux ?? 0) - (a.taux ?? 0) || b.interactions - a.interactions).slice(0, 5);
+  rep('stats', 'done', `${cur.total.posts} post(s) sur la période, ${prev.total.posts} sur la précédente${errors.length ? ` · ${errors.length} source(s) indisponible(s)` : ''}`);
+  const feedback = db.prepare(`SELECT verdict, comment FROM feedback WHERE blog_id = ? AND is_client = 1 AND substr(created_at,1,7) IN (${curM.map(() => '?').join(',')})`).all(blogId, ...curM);
+  const data = await generateReport({ brand, profile: getProfile(blogId), insight: latestInsight(blogId)?.data || null, strategy: latestStrategy(blogId)?.data || null,
+    periodLabel: periodLabel(period), cur, prev, top, feedback, step: rep });
+  const strip = (s) => ({ months: s.months, total: s.total, per: s.per, days: s.days });
+  const planning = cur.list.map((p) => ({ network: p.network, type: p.type, date: p.date, text: String(p.text).slice(0, 80), image: p.image }));
+  const author = db.prepare('SELECT name, email FROM users WHERE id = ?').get(uid);
+  const stats = { cur: strip(cur), prev: strip(prev), planning, author, top: top.map((p) => ({ network: p.network, type: p.type, date: p.date, text: p.text, image: p.image, url: p.url, interactions: p.interactions, portee: p.portee, vues: p.vues, taux: p.taux })), errors };
+  const old = db.prepare("SELECT id FROM reports WHERE blog_id = ? AND month = ? AND status = 'brouillon'").get(blogId, period);
+  if (old) { db.prepare('UPDATE reports SET data = ?, stats = ?, created_at = ?, created_by = ? WHERE id = ?').run(JSON.stringify(data), JSON.stringify(stats), now(), uid, old.id); return old.id; }
+  return db.prepare('INSERT INTO reports (blog_id, month, data, stats, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(blogId, period, JSON.stringify(data), JSON.stringify(stats), now(), uid).lastInsertRowid;
+}
+
+app.get('/rapports', auth, (req, res) => {
+  const brands = visibleBrands(req.user); const ids = brands.map((b) => b.blog_id);
+  const reports = ids.length ? db.prepare(`SELECT r.*, b.label AS brand_label FROM reports r JOIN brands b ON b.blog_id = r.blog_id WHERE r.blog_id IN (${ids.map(() => '?').join(',')}) ORDER BY r.month DESC, b.label LIMIT 300`)
+    .all(...ids).map((r) => ({ ...r, stats: JSON.parse(r.stats) })) : [];
+  res.send(reportsPage({ user: req.user, brands, reports, months: lastPeriods(), jobs: recentJobs({ blogIds: ids, kinds: ['report', 'report_all'] }), flash: res.locals.flash }));
+});
+app.post('/rapports', auth, (req, res) => {
+  const month = lastPeriods().includes(req.body.month) ? req.body.month : lastPeriods()[0];
+  const all = req.body.blog_id === '*';
+  const brands = all ? visibleBrands(req.user) : visibleBrands(req.user).filter((b) => b.blog_id === req.body.blog_id);
+  if (!brands.length) return res.status(404).send('Client introuvable');
+  const uid = req.user.id;
+  const id = startJob({ kind: all ? 'report_all' : 'report', label: `Rapport ${month} · ${all ? `${brands.length} clients` : brands[0].label}`, blogId: all ? null : brands[0].blog_id, userId: uid, units: brands.length,
+    steps: all ? brands.map((b) => b.label) : ['Statistiques Metricool du mois et du mois précédent', 'Rédaction du rapport par l’IA'] }, async (job) => {
+    if (!all) { const keys = { stats: 0, redaction: 1 }; const rid = await buildReport(brands[0].blog_id, month, uid, (k, st, d) => job.set(keys[k], st, d)); return { redirect: `/rapports/${rid}` }; }
+    let ok = 0;
+    for (const [i, b] of brands.entries()) {
+      job.start(i);
+      try { await buildReport(b.blog_id, month, uid, (k, st, d) => { if (st === 'doing') job.start(i, k === 'stats' ? 'statistiques…' : 'rédaction…'); }); ok++; job.done(i); }
+      catch (e) { job.fail(i, e.message.slice(0, 140)); }
+    }
+    return { message: `${ok} rapport(s) prêt(s) à relire.`, redirect: '/rapports' };
+  });
+  res.redirect(`/rapports?job=${id}`);
+});
+app.get('/rapports/:id', auth, reportGuard, (req, res) => {
+  const r = req.report;
+  res.send(reportPage({ user: req.user, report: r, brand: getBrand(r.blog_id), shareUrl: r.share_token ? `${APP_URL}/r/${r.share_token}` : '', flash: res.locals.flash }));
+});
+app.post('/rapports/:id/publier', auth, reportGuard, (req, res) => {
+  const token = req.report.share_token || crypto.randomBytes(18).toString('base64url');
+  db.prepare("UPDATE reports SET status = 'publie', share_token = ?, published_at = ? WHERE id = ?").run(token, now(), req.report.id);
+  flash(req, 'Rapport publié : visible par le client (lien et espace client).'); res.redirect(`/rapports/${req.report.id}`);
+});
+app.post('/rapports/:id/depublier', auth, reportGuard, (req, res) => {
+  db.prepare("UPDATE reports SET status = 'brouillon' WHERE id = ?").run(req.report.id);
+  flash(req, 'Rapport dépublié.'); res.redirect(`/rapports/${req.report.id}`);
+});
+app.post('/rapports/:id/regenerer', auth, reportGuard, (req, res) => {
+  const r = req.report; const uid = req.user.id;
+  if (r.status === 'publie') db.prepare("UPDATE reports SET status = 'brouillon' WHERE id = ?").run(r.id);
+  const id = startJob({ kind: 'report', label: `Rapport ${r.month} · ${getBrand(r.blog_id).label}`, blogId: r.blog_id, userId: uid, steps: ['Statistiques Metricool du mois et du mois précédent', 'Rédaction du rapport par l’IA'] }, async (job) => {
+    const keys = { stats: 0, redaction: 1 };
+    const rid = await buildReport(r.blog_id, r.month, uid, (k, st, d) => job.set(keys[k], st, d)); return { redirect: `/rapports/${rid}` };
+  });
+  res.redirect(`/rapports/${r.id}?job=${id}`);
+});
+
+// Rapport public (lien partagé, uniquement s'il est publié).
+app.get('/r/:token', (req, res) => {
+  const row = db.prepare("SELECT id FROM reports WHERE share_token = ? AND status = 'publie'").get(String(req.params.token));
+  if (!row) return res.status(404).send(portalGone());
+  const r = getReport(row.id); res.send(publicReportPage({ report: r, brand: getBrand(r.blog_id) }));
+});
+
+// ---------- Espace client (lien personnel) ----------
+const portalLink = (token) => db.prepare('SELECT * FROM client_links WHERE token_hash = ? AND revoked = 0 AND expires_at > ?').get(hashToken(String(token)), now());
+app.get('/espace/:token', (req, res) => {
+  const link = portalLink(req.params.token); if (!link) return res.status(404).send(portalGone());
+  db.prepare('UPDATE client_links SET last_seen = ? WHERE id = ?').run(now(), link.id);
+  const brand = getBrand(link.blog_id);
+  const posts = db.prepare(`SELECT * FROM posts WHERE blog_id = ? AND publication_date >= ? AND publication_date < ? AND client_status NOT IN ('publie','brouillon') ORDER BY publication_date LIMIT 60`)
+    .all(brand.blog_id, new Date().toISOString().slice(0, 16), new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10))
+    .map((p) => ({ ...p, my: db.prepare("SELECT verdict, comment FROM feedback WHERE post_id = ? AND source = 'portail' ORDER BY id DESC LIMIT 1").get(p.id) }));
+  const reports = db.prepare("SELECT * FROM reports WHERE blog_id = ? AND status = 'publie' ORDER BY month DESC").all(brand.blog_id).map((r) => ({ ...r, data: JSON.parse(r.data), stats: JSON.parse(r.stats) }));
+  const stats = reports.map((r) => ({ month: r.month, posts: r.stats.cur.total.posts, interactions: r.stats.cur.total.interactions, taux: r.stats.cur.total.taux }));
+  const msg = req.session.portalFlash; delete req.session.portalFlash;
+  res.send(portalPage({ brand, posts, reports, stats, token: req.params.token, flash: msg, tab: ['posts', 'rapports', 'stats'].includes(req.query.tab) ? req.query.tab : 'posts' }));
+});
+app.get('/espace/:token/rapports/:id', (req, res) => {
+  const link = portalLink(req.params.token); if (!link) return res.status(404).send(portalGone());
+  const r = getReport(req.params.id); if (!r || r.blog_id !== link.blog_id || r.status !== 'publie') return res.status(404).send(portalGone());
+  res.send(portalReportPage({ report: r, brand: getBrand(r.blog_id), token: req.params.token }));
+});
+app.post('/espace/:token/posts/:postId', (req, res) => {
+  const link = portalLink(req.params.token); if (!link) return res.status(404).send(portalGone());
+  const post = db.prepare('SELECT * FROM posts WHERE id = ? AND blog_id = ?').get(req.params.postId, link.blog_id);
+  const verdict = req.body.verdict === 'valide' ? 'valide' : 'modifs';
+  const comment = String(req.body.comment || '').trim().slice(0, 2000);
+  if (!post) return res.status(404).send(portalGone());
+  if (verdict === 'modifs' && !comment) { req.session.portalFlash = 'Précisez la modification souhaitée dans le commentaire.'; return res.redirect(`/espace/${req.params.token}#`); }
+  db.prepare(`INSERT INTO feedback (ext_id, blog_id, post_id, source, is_client, verdict, author, comment, post_text, post_media, created_at) VALUES (?, ?, ?, 'portail', 1, ?, ?, ?, ?, ?, ?)`)
+    .run(`portail-${link.id}-${post.id}-${Date.now()}`, link.blog_id, post.id, verdict, link.label, comment, post.text, post.media, now());
+  db.prepare('INSERT INTO status_log (post_id, user_id, status, comment, created_at) VALUES (?, NULL, ?, ?, ?)').run(post.id, verdict === 'valide' ? 'client_valide' : 'client_modifs', `Espace client (${link.label}) : ${comment}`, now());
+  req.session.portalFlash = verdict === 'valide' ? 'Merci, votre validation est enregistrée.' : 'Merci, votre demande a été transmise à votre community manager.';
+  res.redirect(`/espace/${req.params.token}`);
+});
+
+
+// =====================================================================================
+// v4 (suite) : médiathèque, studio de création, temps forts, commentaires
+// =====================================================================================
+db.exec(`
+CREATE TABLE IF NOT EXISTS media_assets (id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT, url TEXT NOT NULL, thumb TEXT, mime TEXT, size INTEGER,
+  source TEXT NOT NULL DEFAULT 'upload', description TEXT, tags TEXT NOT NULL DEFAULT '[]', qualite INTEGER, remarques TEXT, reseaux TEXT NOT NULL DEFAULT '[]', idees TEXT NOT NULL DEFAULT '[]',
+  used INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, created_by INTEGER);
+CREATE INDEX IF NOT EXISTS media_blog ON media_assets(blog_id, id);
+CREATE TABLE IF NOT EXISTS studio_sessions (id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, theme TEXT, data TEXT NOT NULL, created_at TEXT NOT NULL, created_by INTEGER);
+CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, network TEXT, ext_id TEXT UNIQUE, author TEXT, text TEXT, created TEXT, post_text TEXT, post_url TEXT,
+  categorie TEXT, priorite TEXT, reponse TEXT, status TEXT NOT NULL DEFAULT 'nouveau', fetched_at TEXT NOT NULL, updated_at TEXT, updated_by INTEGER);
+CREATE INDEX IF NOT EXISTS comments_blog ON comments(blog_id, status);
+`);
+const TMP_UP = path.join(MEDIA_DIR, 'tmp'); fs.mkdirSync(TMP_UP, { recursive: true });
+const upload = multer({ dest: TMP_UP, limits: { fileSize: 500 * 1024 * 1024, files: 50 } });
+const assetRow = (a) => (a ? { ...a, tags: JSON.parse(a.tags || '[]'), reseaux: JSON.parse(a.reseaux || '[]'), idees: JSON.parse(a.idees || '[]') } : null);
+const clientAssets = (blogId) => db.prepare('SELECT * FROM media_assets WHERE blog_id = ? ORDER BY id DESC LIMIT 400').all(blogId).map(assetRow);
+const insertAsset = (blogId, a, uid) => db.prepare(`INSERT INTO media_assets (blog_id, kind, name, url, thumb, mime, size, source, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  .run(blogId, a.kind, a.name, a.url, a.thumb || null, a.mime, a.size || 0, a.source || 'upload', now(), uid).lastInsertRowid;
+async function describeAndSave(id) {
+  const a = assetRow(db.prepare('SELECT * FROM media_assets WHERE id = ?').get(id)); if (!a) return;
+  const brand = getBrand(a.blog_id);
+  const d = await describeAsset({ brand, profile: getProfile(a.blog_id), file: fileFromUrl(a.thumb || a.url), kind: a.kind, name: a.name });
+  db.prepare('UPDATE media_assets SET description = ?, tags = ?, qualite = ?, remarques = ?, reseaux = ?, idees = ? WHERE id = ?')
+    .run(d.description, JSON.stringify(d.tags), d.qualite, d.remarques, JSON.stringify(d.reseaux), JSON.stringify(d.idees), id);
+}
+async function registerFile(blogId, stored, name, uid, source = 'upload') {
+  const kind = kindOf(stored.mime);
+  let thumb = null;
+  if (kind === 'video') { const t = await videoThumb(stored.file); if (t) thumb = `/media/${path.relative(MEDIA_DIR, t).split(path.sep).join('/')}`; }
+  return insertAsset(blogId, { kind, name, url: stored.url, thumb, mime: stored.mime, size: stored.size, source }, uid);
+}
+
+// ---------- Médiathèque ----------
+app.post('/clients/:blogId/medias', auth, clientGuard, upload.array('files', 50), (req, res) => {
+  const blogId = req.params.blogId; const files = (req.files || []).filter((f) => isAllowed(f.mimetype));
+  for (const f of req.files || []) if (!isAllowed(f.mimetype)) fs.rmSync(f.path, { force: true });
+  if (!files.length) { flash(req, 'Aucun fichier image ou vidéo reçu.'); return res.redirect(back(req, 'medias')); }
+  const uid = req.user.id; const brand = getBrand(blogId);
+  const id = startJob({ kind: 'media', label: `Médiathèque : ${files.length} fichier(s) · ${brand.label}`, blogId, userId: uid, units: files.length, steps: files.map((f) => f.originalname.slice(0, 60)) }, async (job) => {
+    for (const [i, f] of files.entries()) {
+      job.start(i, 'rangement…');
+      try {
+        const stored = { ...storeFile(blogId, { tmpPath: f.path, mime: f.mimetype }), mime: f.mimetype };
+        const aid = await registerFile(blogId, stored, f.originalname, uid);
+        job.start(i, 'description par l’IA…'); await describeAndSave(aid); job.done(i, 'ajouté et décrit');
+      } catch (e) { job.fail(i, e.message.slice(0, 140)); }
+    }
+    return { redirect: `/clients/${encodeURIComponent(blogId)}?tab=medias` };
+  });
+  res.redirect(`${back(req, 'medias')}&job=${id}`);
+});
+app.post('/clients/:blogId/medias/import', auth, clientGuard, (req, res) => {
+  const blogId = req.params.blogId; const url = String(req.body.url || '').trim(); const uid = req.user.id;
+  if (!/^https:\/\//.test(url)) { flash(req, 'Collez un lien https.'); return res.redirect(back(req, 'medias')); }
+  const id = startJob({ kind: 'media', label: `Import d’un média · ${getBrand(blogId).label}`, blogId, userId: uid, steps: ['Téléchargement', 'Description par l’IA'] }, async (job) => {
+    job.start(0); const stored = await downloadToLibrary(blogId, url); const aid = await registerFile(blogId, stored, decodeURIComponent(new URL(url).pathname.split('/').pop() || 'import').slice(0, 80), uid, 'lien');
+    job.done(0, `${Math.round(stored.size / 1024)} Ko`); job.start(1); await describeAndSave(aid); job.done(1);
+    return { redirect: `/clients/${encodeURIComponent(blogId)}?tab=medias` };
+  });
+  res.redirect(`${back(req, 'medias')}&job=${id}`);
+});
+app.post('/clients/:blogId/medias/:aid/delete', auth, clientGuard, (req, res) => {
+  const a = db.prepare('SELECT * FROM media_assets WHERE id = ? AND blog_id = ?').get(req.params.aid, req.params.blogId);
+  if (a) {
+    // Le fichier reste sur le disque s'il a déjà été envoyé dans Metricool (Metricool peut encore le lire).
+    if (!a.used) for (const u of [a.url, a.thumb]) { const f = u && fileFromUrl(u); if (f && f.startsWith(LIB_DIR)) fs.rmSync(f, { force: true }); }
+    db.prepare('DELETE FROM media_assets WHERE id = ?').run(a.id);
+  }
+  flash(req, 'Média supprimé.'); res.redirect(back(req, 'medias'));
+});
+
+// ---------- Studio de création ----------
+const getSession = (id) => { const r = db.prepare('SELECT * FROM studio_sessions WHERE id = ?').get(id); return r ? { ...r, data: JSON.parse(r.data) } : null; };
+const saveSession = (s) => db.prepare('UPDATE studio_sessions SET data = ? WHERE id = ?').run(JSON.stringify(s.data), s.id);
+const sessionGuard = (req, res, next) => { const s = getSession(req.params.id); if (!s || !canSee(req.user, s.blog_id)) return res.status(404).send('Session introuvable'); req.sess = s; next(); };
+
+/** Lance une session studio pour un client (médias choisis, ou recherche dans la médiathèque, ou création IA). */
+async function runStudio({ blogId, theme, count, assetIds, useLibrary, date, uid, rep }) {
+  const brand = getBrand(blogId);
+  let assets = assetIds.length ? assetIds.map((id) => assetRow(db.prepare('SELECT * FROM media_assets WHERE id = ? AND blog_id = ?').get(id, blogId))).filter(Boolean)
+    : useLibrary ? clientAssets(blogId).filter((a) => a.description).slice(0, 12) : [];
+  rep('ia', 'doing');
+  const out = await proposePosts({ brand, profile: getProfile(blogId), strategy: latestStrategy(blogId)?.data || null, insight: latestInsight(blogId)?.data || null,
+    learnings: activeLearnings(blogId).slice(0, 25), assets, theme: theme + (date ? ` (publication autour du ${date})` : ''), count, networks: brandNets(brand), step: rep });
+  const props = out.propositions.map((p) => ({ ...p, asset_ids: p.medias.map((n) => assets[n - 1]?.id).filter(Boolean), reseaux: p.reseaux.map((r) => ({ ...r, statut: 'propose' })),
+    ...(date && !p.date_conseillee?.startsWith(date.slice(0, 7)) ? { date_conseillee: date } : {}) }));
+  // Création IA automatique du visuel quand aucun média ne convient (4 max par session).
+  let made = 0;
+  for (const p of props) {
+    if (p.asset_ids.length || !p.creation_ia?.necessaire || !p.creation_ia.prompt || !FAL_KEY || made >= 4) continue;
+    rep('visuels', 'doing', `visuel ${made + 1}…`);
+    try {
+      const g = await generateImage(blogId, p.creation_ia.prompt, p.reseaux[0]?.format || 'post');
+      const aid = insertAsset(blogId, { kind: 'image', name: `IA · ${p.titre}`.slice(0, 80), url: g.url, mime: g.mime, size: g.size, source: 'ia' }, uid);
+      await describeAndSave(aid).catch(() => {}); p.asset_ids = [Number(aid)]; made++;
+    } catch (e) { p.error = e.message.slice(0, 200); }
+  }
+  rep('visuels', made ? 'done' : 'skip', made ? `${made} visuel(s) créé(s)` : FAL_KEY ? 'aucun visuel à créer' : 'clé fal.ai absente');
+  return db.prepare('INSERT INTO studio_sessions (blog_id, theme, data, created_at, created_by) VALUES (?, ?, ?, ?, ?)').run(blogId, theme || null, JSON.stringify({ propositions: props }), now(), uid).lastInsertRowid;
+}
+
+app.get('/studio', auth, (req, res) => {
+  const brands = visibleBrands(req.user); const ids = brands.map((b) => b.blog_id);
+  const sessions = ids.length ? db.prepare(`SELECT s.*, b.label AS brand_label FROM studio_sessions s JOIN brands b ON b.blog_id = s.blog_id WHERE s.blog_id IN (${ids.map(() => '?').join(',')}) ORDER BY s.id DESC LIMIT 100`).all(...ids)
+    .map((s) => { const d = JSON.parse(s.data); return { ...s, n: d.propositions.length, sent: d.propositions.reduce((a, p) => a + p.reseaux.filter((r) => r.statut === 'envoye').length, 0) }; }) : [];
+  res.send(studioListPage({ user: req.user, sessions, brands, jobs: recentJobs({ blogIds: ids, kinds: ['studio', 'seasons'] }), flash: res.locals.flash }));
+});
+app.post('/studio', auth, (req, res) => {
+  const blogId = String(req.body.blog_id || ''); if (!canSee(req.user, blogId) || !getBrand(blogId)) return res.status(404).send('Client introuvable');
+  const assetIds = [].concat(req.body.ids || []).map(Number).filter(Boolean).slice(0, 20);
+  const theme = String(req.body.theme || '').slice(0, 200); const count = Math.min(12, Math.max(1, Number(req.body.count) || 3)); const uid = req.user.id;
+  const useLibrary = req.body.use_library === '1';
+  const id = startJob({ kind: 'studio', label: `Studio · ${getBrand(blogId).label}${theme ? ` · ${theme}` : ''}`, blogId, userId: uid, steps: ['Propositions de posts par l’IA', 'Création des visuels manquants (fal.ai)'] }, async (job) => {
+    const keys = { ia: 0, visuels: 1 };
+    const sid = await runStudio({ blogId, theme, count, assetIds, useLibrary, uid, rep: (k, st, d) => job.set(keys[k], st, d) });
+    return { redirect: `/studio/${sid}` };
+  });
+  res.redirect(`/studio?job=${id}`);
+});
+app.get('/studio/:id', auth, sessionGuard, (req, res) => {
+  const s = req.sess; const ids = [...new Set(s.data.propositions.flatMap((p) => p.asset_ids || []))];
+  const assets = ids.length ? db.prepare(`SELECT * FROM media_assets WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids).map(assetRow) : [];
+  res.send(studioPage({ user: req.user, session: s, brand: getBrand(s.blog_id), assets, falReady: !!FAL_KEY, jobs: recentJobs({ kinds: ['studio_edit', 'studio_send'] }).filter((j) => j.post_id === `studio-${s.id}`), flash: res.locals.flash }));
+});
+app.post('/studio/:id/props/:i/:action', auth, sessionGuard, async (req, res) => {
+  const s = req.sess; const i = Number(req.params.i); const p = s.data.propositions[i]; const action = req.params.action;
+  if (!p) return res.status(404).send('Proposition introuvable');
+  const brand = getBrand(s.blog_id); const uid = req.user.id; const backUrl = `/studio/${s.id}#prop-${i}`;
+  const mainAsset = () => assetRow(db.prepare('SELECT * FROM media_assets WHERE id = ?').get(p.asset_ids?.[0]));
+  if (action === 'send') {
+    p.reseaux.forEach((r, j) => { if (req.body[`texte_${j}`] != null && r.statut !== 'envoye') r.texte = String(req.body[`texte_${j}`]).slice(0, 5000); });
+    if (/^\d{4}-\d{2}-\d{2}$/.test(req.body.date || '')) p.date_conseillee = req.body.date;
+    saveSession(s);
+    if (req.body.only === 'save') { flash(req, 'Textes enregistrés.'); return res.redirect(backUrl); }
+    const nets = [].concat(req.body.nets || []).map(Number).filter((j) => p.reseaux[j] && p.reseaux[j].statut !== 'envoye');
+    if (!nets.length) { flash(req, 'Cochez au moins un réseau.'); return res.redirect(backUrl); }
+    const jid = startJob({ kind: 'studio_send', label: `Brouillons Metricool · ${brand.label} · ${p.titre}`, blogId: s.blog_id, postId: `studio-${s.id}`, userId: uid, units: nets.length, steps: nets.map((j) => p.reseaux[j].reseau) }, async (job) => {
+      const fresh = getSession(s.id); const fp = fresh.data.propositions[i];
+      const media = (fp.asset_ids || []).map((aid) => db.prepare('SELECT url FROM media_assets WHERE id = ?').get(aid)?.url).filter(Boolean).map((u) => APP_URL + u);
+      for (const [k, j] of nets.entries()) {
+        const r = fp.reseaux[j]; job.start(k);
+        try {
+          const outp = await createDraftPost(s.blog_id, { dateTime: `${fp.date_conseillee}T${/^\d{2}:\d{2}$/.test(r.heure) ? r.heure : '12:00'}:00`, timezone: brand.timezone, network: r.reseau, text: r.texte, media });
+          Object.assign(r, { statut: 'envoye', metricool_id: String(outp?.id ?? 'ok'), sent_at: now(), error: null }); job.done(k, outp?.demo ? 'mode démo : rien envoyé' : 'brouillon créé');
+        } catch (e) { r.error = e.message.slice(0, 300); job.fail(k, e.message.slice(0, 140)); }
+      }
+      if (fp.reseaux.some((r) => r.statut === 'envoye')) for (const aid of fp.asset_ids || []) db.prepare('UPDATE media_assets SET used = 1 WHERE id = ?').run(aid);
+      saveSession(fresh); syncPosts(s.blog_id).catch(() => {});
+      return { redirect: backUrl };
+    });
+    return res.redirect(`/studio/${s.id}?job=${jid}#prop-${i}`);
+  }
+  if (!['retouch', 'image', 'video'].includes(action)) return res.status(404).send('Action inconnue');
+  if (!FAL_KEY) { flash(req, 'Clé fal.ai absente.'); return res.redirect(backUrl); }
+  const prompt = String(req.body.consigne || req.body.prompt || '').slice(0, 1500);
+  const label = { retouch: 'Retouche du visuel', image: 'Création du visuel IA', video: 'Création de la vidéo (5 s)' }[action];
+  const jid = startJob({ kind: 'studio_edit', label: `${label} · ${p.titre}`, blogId: s.blog_id, postId: `studio-${s.id}`, userId: uid, steps: [label, 'Ajout à la médiathèque'] }, async (job) => {
+    job.start(0); let aid;
+    if (action === 'image') {
+      const g = await generateImage(s.blog_id, prompt || p.creation_ia?.prompt || p.titre, p.reseaux[0]?.format || 'post', (st) => job.start(0, st));
+      aid = insertAsset(s.blog_id, { kind: 'image', name: `IA · ${p.titre}`.slice(0, 80), url: g.url, mime: g.mime, size: g.size, source: 'ia' }, uid);
+    } else {
+      const a = mainAsset(); if (!a) throw new Error('Pas de visuel de départ.');
+      if (action === 'retouch') {
+        const r = await falEdit('flux', `${prompt}. Keep everything else identical (framing, people, products, brand colors).`, APP_URL + a.url, (st) => job.start(0, st));
+        aid = insertAsset(s.blog_id, { kind: 'image', name: `Retouche · ${a.name || ''}`.slice(0, 80), url: r.url, mime: 'image/png', source: 'ia' }, uid);
+      } else {
+        const v = await generateVideo(s.blog_id, APP_URL + a.url, prompt || 'Subtle cinematic camera movement, natural motion, keep the scene identical', (st) => job.start(0, st));
+        aid = await registerFile(s.blog_id, v, `Vidéo IA · ${p.titre}`.slice(0, 80), uid, 'ia');
+        for (const r of p.reseaux) if (r.reseau === 'instagram' || r.reseau === 'tiktok') r.format = 'reel';
+      }
+    }
+    job.done(0); job.start(1); await describeAndSave(aid).catch(() => {});
+    const fresh = getSession(s.id); fresh.data.propositions[i].asset_ids = [Number(aid), ...(fresh.data.propositions[i].asset_ids || []).filter((x) => x !== Number(aid))];
+    if (action === 'video') fresh.data.propositions[i].reseaux = p.reseaux;
+    saveSession(fresh); job.done(1);
+    return { redirect: backUrl };
+  });
+  res.redirect(`/studio/${s.id}?job=${jid}#prop-${i}`);
+});
+
+// ---------- Temps forts ----------
+app.get('/temps-forts', auth, (req, res) => {
+  const brands = visibleBrands(req.user); const ids = brands.map((b) => b.blog_id);
+  const ph = ids.map(() => '?').join(',') || "''";
+  const active = ids.length ? db.prepare(`SELECT DISTINCT p.blog_id FROM posts p WHERE p.blog_id IN (${ph}) AND p.publication_date >= ?`).all(...ids, new Date(Date.now() - 45 * 864e5).toISOString().slice(0, 10)).map((r) => r.blog_id) : [];
+  const activeBrands = brands.filter((b) => active.includes(b.blog_id));
+  const events = upcomingSeasons(60).map((e) => {
+    const day = e.date.toISOString().slice(0, 10);
+    const covered = new Set(ids.length ? db.prepare(`SELECT DISTINCT blog_id FROM posts WHERE blog_id IN (${ph}) AND substr(publication_date,1,10) BETWEEN ? AND ?`)
+      .all(...ids, new Date(e.date.getTime() - 3 * 864e5).toISOString().slice(0, 10), day).map((r) => r.blog_id) : []);
+    return { ...e, date: day, dateLabel: e.date.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }),
+      missing: activeBrands.filter((b) => !covered.has(b.blog_id)), covered: activeBrands.filter((b) => covered.has(b.blog_id)) };
+  });
+  res.send(seasonsPage({ user: req.user, events, brands, flash: res.locals.flash, jobs: recentJobs({ blogIds: ids, kinds: ['seasons'] }) }));
+});
+app.post('/temps-forts/creer', auth, (req, res) => {
+  const ids = [].concat(req.body.ids || []).filter((b) => canSee(req.user, b)).slice(0, 50);
+  const theme = String(req.body.theme || '').slice(0, 120); const date = /^\d{4}-\d{2}-\d{2}$/.test(req.body.date || '') ? req.body.date : null; const uid = req.user.id;
+  if (!ids.length || !theme) { flash(req, 'Cochez au moins un client.'); return res.redirect('/temps-forts'); }
+  const brands = ids.map(getBrand).filter(Boolean);
+  const jid = startJob({ kind: 'seasons', label: `${theme} : post pour ${brands.length} client(s)`, userId: uid, units: brands.length, steps: brands.map((b) => b.label) }, async (job) => {
+    const made = [];
+    for (const [k, b] of brands.entries()) {
+      job.start(k);
+      try { const sid = await runStudio({ blogId: b.blog_id, theme, count: 1, assetIds: [], useLibrary: true, date, uid, rep: (key, st, d) => { if (st === 'doing') job.start(k, key === 'ia' ? 'proposition…' : `visuel… ${d || ''}`); } }); made.push(sid); job.done(k, `session #${sid}`); }
+      catch (e) { job.fail(k, e.message.slice(0, 140)); }
+    }
+    return { message: `${made.length} proposition(s) prête(s) dans le studio.`, redirect: made.length === 1 ? `/studio/${made[0]}` : '/studio' };
+  });
+  res.redirect(`/temps-forts?job=${jid}`);
+});
+
+// ---------- Commentaires ----------
+async function syncComments(brand, rep = () => {}) {
+  const nets = brandNets(brand).filter((n) => COMMENT_NETWORKS.includes(n));
+  let added = 0; const errors = [];
+  const ins = db.prepare(`INSERT OR IGNORE INTO comments (blog_id, network, ext_id, author, text, created, post_text, post_url, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  for (const n of nets) {
+    try { const list = await fetchComments(brand, n); for (const c of list) added += ins.run(brand.blog_id, n, c.ext_id, c.author, c.text, c.created, c.post_text, c.post_url, now()).changes; rep(`${n} : ${list.length}`); }
+    catch (e) { errors.push(`${n} : ${e.message.slice(0, 80)}`); }
+  }
+  const todo = db.prepare("SELECT * FROM comments WHERE blog_id = ? AND categorie IS NULL ORDER BY id DESC LIMIT 60").all(brand.blog_id);
+  if (todo.length) {
+    const sug = await suggestReplies({ brand, profile: getProfile(brand.blog_id), comments: todo });
+    const up = db.prepare('UPDATE comments SET categorie = ?, priorite = ?, reponse = ?, status = CASE WHEN ? = \'spam\' THEN \'ignore\' ELSE status END WHERE id = ?');
+    for (const s of sug) up.run(s.categorie, s.priorite, s.reponse, s.categorie, s.id);
+  }
+  return { added, errors, analysed: todo.length };
+}
+const listComments = (ids, status = 'nouveau') => (ids.length ? db.prepare(`SELECT c.*, b.label AS brand_label FROM comments c JOIN brands b ON b.blog_id = c.blog_id
+  WHERE c.blog_id IN (${ids.map(() => '?').join(',')}) AND c.status = ? ORDER BY CASE c.priorite WHEN 'haute' THEN 0 WHEN 'moyenne' THEN 1 ELSE 2 END, c.id DESC LIMIT 300`).all(...ids, status) : []);
+app.get('/commentaires', auth, (req, res) => {
+  const brands = visibleBrands(req.user); const filter = brands.some((b) => b.blog_id === req.query.brand) ? req.query.brand : '';
+  const ids = filter ? [filter] : brands.map((b) => b.blog_id);
+  const comments = listComments(ids);
+  res.send(commentsPage({ user: req.user, comments, brands, brandFilter: filter, counts: { nouveau: comments.length, haute: comments.filter((c) => c.priorite === 'haute').length },
+    jobs: recentJobs({ blogIds: ids, kinds: ['comments'] }), flash: res.locals.flash }));
+});
+app.post('/commentaires/sync', auth, (req, res) => {
+  const brands = visibleBrands(req.user).filter((b) => !req.body.brand || b.blog_id === req.body.brand).filter((b) => brandNets(b).some((n) => COMMENT_NETWORKS.includes(n)));
+  const uid = req.user.id;
+  const jid = startJob({ kind: 'comments', label: `Commentaires · ${brands.length === 1 ? brands[0].label : `${brands.length} clients`}`, userId: uid, blogId: brands.length === 1 ? brands[0].blog_id : null, units: Math.max(1, Math.round(brands.length / 4)), steps: brands.map((b) => b.label) }, async (job) => {
+    let total = 0;
+    for (const [k, b] of brands.entries()) {
+      job.start(k);
+      try { const r = await syncComments(b, (d) => job.start(k, d)); total += r.added; job.done(k, `${r.added} nouveau(x)${r.errors.length ? ` · ${r.errors.join(' ; ')}` : ''}`); }
+      catch (e) { job.fail(k, e.message.slice(0, 140)); }
+    }
+    return { message: `${total} nouveau(x) commentaire(s).`, redirect: `/commentaires${req.body.brand ? `?brand=${encodeURIComponent(req.body.brand)}` : ''}` };
+  });
+  res.redirect(`/commentaires?${req.body.brand ? `brand=${encodeURIComponent(req.body.brand)}&` : ''}job=${jid}`);
+});
+app.post('/commentaires/:id', auth, (req, res) => {
+  const c = db.prepare('SELECT * FROM comments WHERE id = ?').get(req.params.id);
+  if (!c || !canSee(req.user, c.blog_id)) return res.status(404).send('Commentaire introuvable');
+  const status = { traite: 'traite', ignore: 'ignore' }[req.body.action] || c.status;
+  db.prepare('UPDATE comments SET reponse = ?, status = ?, updated_at = ?, updated_by = ? WHERE id = ?').run(String(req.body.reponse ?? c.reponse ?? '').slice(0, 3000), status, now(), req.user.id, c.id);
+  res.redirect(req.get('referer')?.includes('/clients/') ? `/clients/${encodeURIComponent(c.blog_id)}?tab=commentaires` : '/commentaires');
+});
+
 app.get('/clients/:blogId', auth, clientGuard, (req, res) => renderClient(req, res));
 app.post('/clients/:blogId', auth, clientGuard, (req, res) => {
   const data = Object.fromEntries(PROFILE_FIELDS.map(([k]) => [k, String(req.body[k] || '').slice(0, 6000)]));
@@ -915,7 +1568,6 @@ ${F.map((f) => `- ${day(f.created_at)} · **${f.verdict}**${f.comment ? ` : ${f.
 // ---------- Administration ----------
 const ROLES = ['cm', 'responsable', 'admin'];
 const INVITE_DAYS = 7;
-const hashToken = (t) => crypto.createHash('sha256').update(t).digest('hex');
 const baseUrl = (req) => (process.env.DOMAIN ? `https://${process.env.DOMAIN}` : `${req.protocol}://${req.get('host')}`);
 const adminCount = () => db.prepare("SELECT COUNT(*) n FROM users WHERE role = 'admin' AND active = 1").get().n;
 

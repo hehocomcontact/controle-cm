@@ -46,6 +46,11 @@ const ICONS = {
   external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   lynx: '<path d="M4 3l4 5h8l4-5v9a8 8 0 0 1-16 0z"/><path d="M9 13h.01M15 13h.01M10 17l2 1 2-1"/>',
   brain: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><circle cx="12" cy="11" r="2"/><path d="M8 7.2l2.4 2.6M16 8.2l-2.4 1.8M12 13v2.5"/>',
+  pen: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  grid: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>', plus: '<path d="M12 5v14M5 12h14"/>', send: '<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>',
 };
 export const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -62,8 +67,9 @@ ${Object.entries(hidden).map(([k, v]) => `<input type="hidden" name="${k}" value
 export function layout(title, user, body, flash, active = '') {
   const b = user?.badges || {};
   const nav = [
-    ['Pilotage', [['/', 'home', 'Tableau de bord', 'home'], ['/lynx', 'lynx', 'Lynx', 'lynx'], ['/posts', 'posts', 'Posts', 'posts', b.todo], ['/planning', 'calendar', 'Planning', 'planning'], ['/stats', 'chart', 'Statistiques', 'stats']]],
-    ['Clients', [['/clients', 'clients', 'Comptes clients', 'clients', b.feedback], ['/connaissance', 'brain', 'Connaissance IA', 'knowledge']]],
+    ['Pilotage', [['/', 'home', 'Tableau de bord', 'home', b.alerts], ['/lynx', 'lynx', 'Lynx', 'lynx'], ['/posts', 'posts', 'Posts', 'posts', b.todo], ['/planning', 'calendar', 'Planning', 'planning'], ['/stats', 'chart', 'Statistiques', 'stats']]],
+    ['Création', [['/editorial', 'pen', 'Planning éditorial IA', 'editorial'], ['/studio', 'sparkles', 'Studio', 'studio'], ['/temps-forts', 'bell', 'Temps forts', 'seasons']]],
+    ['Clients', [['/clients', 'clients', 'Comptes clients', 'clients', b.feedback], ['/commentaires', 'message', 'Commentaires', 'comments', b.comments], ['/rapports', 'file', 'Rapports clients', 'reports'], ['/connaissance', 'brain', 'Connaissance IA', 'knowledge']]],
     ...(user?.role === 'admin' ? [['Administration', [['/admin/users', 'team', 'Équipe', 'team']]]] : []),
   ];
   const head = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -127,7 +133,7 @@ const kpi = (ic, n, label, tone = '', href = '') => `<${href ? `a href="${href}"
 const empty = (ic, title, text = '') => `<div class="empty">${icon(ic)}<b>${title}</b>${text ? `<p>${text}</p>` : ''}</div>`;
 
 /** Tableau de bord d'accueil. */
-export function homePage({ user, k, todo, days, clientsAttention, feedback, demo, aiDemo, jobs, flash }) {
+export function homePage({ user, k, todo, days, clientsAttention, feedback, demo, aiDemo, jobs, flash, alertsHtml = '' }) {
   const max = Math.max(1, ...days.map((d) => d.total));
   const REASON = { refuse: ['Refusé par le client', 'rouge'], rouge: ['Score rouge', 'rouge'], notes: ['Commentaire non lu', 'bleu'], non_analyse: ['Pas encore contrôlé', 'gris'], orange: ['À améliorer', 'jaune'] };
   return layout('Tableau de bord', user, `${pageHead(`Bonjour ${esc(user.name.split(' ').slice(-1)[0])}`, `Voici l'état des posts de ${user.role === 'cm' ? 'vos clients' : 'l’agence'} au ${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}.`,
@@ -135,6 +141,7 @@ export function homePage({ user, k, todo, days, clientsAttention, feedback, demo
 ${demo || aiDemo ? `<div class="alert warn">${icon('alert')}Mode démo : ${[demo && 'pas de clé Metricool', aiDemo && 'pas de clé Anthropic'].filter(Boolean).join(' · ')}.</div>` : ''}
 ${jobsPanel(jobs)}
 <form method="post" action="/lynx/send" class="lynx-quick" data-busy="Envoi à Lynx…"><span class="bot-av">${icon('lynx')}</span><input name="text" required placeholder="Demandez à Lynx : « vérifie tous les posts de cette semaine et dis-moi quoi revoir »"><button class="btn primary">${icon('send')}Envoyer</button></form>
+${alertsHtml}
 <div class="kpis">${kpi('calendar', k.today, 'posts aujourd’hui', '', '/planning')}${kpi('posts', k.week, 'posts cette semaine', '', '/posts')}
 ${kpi('alert', k.toFix, 'à corriger avant envoi', 'rouge', '/posts?view=todo')}${kpi('clock', k.waiting, 'en attente du client', 'jaune', '/posts?client=attente')}
 ${kpi('x', k.refused, 'refusés par le client', 'rouge', '/posts?client=refuse')}${kpi('sparkles', `${k.coverage} %`, 'contrôlés par l’IA (7 j)', 'bleu', '/posts?view=todo')}</div>
@@ -293,11 +300,11 @@ ${brands.map((b) => `<tr data-href="/clients/${encodeURIComponent(b.blog_id)}"><
 
 const KIND = { aime: ['Aime', 'vert'], aime_pas: ['N’aime pas', 'rouge'], regle: ['Règle', 'bleu'], info: ['Info', 'gris'] };
 
-export function clientPage({ user, brand, profile, proposal, insight, learnings, feedback, stats, jobs, tab, flash }) {
+export function clientPage({ user, brand, profile, proposal, insight, learnings, feedback, stats, jobs, tab, flash, extraBody = '' }) {
   const enc = encodeURIComponent(brand.blog_id);
   const nFb = feedback.filter((f) => f.is_client).length;
   const filled = PROFILE_FIELDS.filter(([k]) => String(profile[k] || '').trim()).length;
-  const tabs = [['apercu', 'Aperçu'], ['apprentissages', 'Goûts et journal', learnings.length], ['retours', 'Retours client', nFb], ['fiche', 'Fiche écosystème', `${Math.round((filled / PROFILE_FIELDS.length) * 100)} %`]];
+  const tabs = [['apercu', 'Aperçu'], ['apprentissages', 'Goûts et journal', learnings.length], ['retours', 'Retours client', nFb], ['fiche', 'Fiche écosystème', `${Math.round((filled / PROFILE_FIELDS.length) * 100)} %`], ['strategie', 'Stratégie'], ['medias', 'Médiathèque'], ['feed', 'Feed Instagram'], ['commentaires', 'Commentaires'], ...(user.role !== 'cm' ? [['espace', 'Espace client']] : [])];
   const running = (k) => jobs.some((j) => j.kind === k && j.status === 'running');
   const ins = insight?.data;
   const likes = [...(ins?.aime || []).map((x) => ({ text: x.point, why: x.preuve, src: 'historique' })), ...learnings.filter((l) => l.kind === 'aime').map((l) => ({ text: l.text, why: l.why, src: l.source, id: l.id }))];
@@ -312,7 +319,9 @@ export function clientPage({ user, brand, profile, proposal, insight, learnings,
 <a class="icon-btn" title="Export Obsidian (.md)" href="/clients/${enc}/export.md">${icon('download')}</a>`;
 
   let body = '';
-  if (tab === 'apprentissages') {
+  if (extraBody) {
+    body = extraBody;
+  } else if (tab === 'apprentissages') {
     body = `${board}
 ${ins ? `<section class="panel"><div class="panel-head"><h2>Analyse de l’historique · ${insight.months} mois</h2><span class="chip ${ins.fiabilite === 'bonne' ? 'vert' : ins.fiabilite === 'moyenne' ? 'jaune' : 'gris'}">fiabilité ${esc(ins.fiabilite)}</span></div>
 <p class="lead">${esc(ins.synthese)}</p><p class="muted small">${insight.stats?.published ?? 0} posts publiés · ${insight.stats?.feedback ?? 0} retours client · ${insight.stats?.refusals ?? 0} refus · ${when(insight.created_at)} · ${esc(ins.fiabilite_raison)}</p>
@@ -564,3 +573,5 @@ showAgency();
 <ul class="journal">${agency.map((a) => `<li><span class="badge ${KIND[a.kind][1]}"><i></i>${KIND[a.kind][0]}</span><div class="grow">${esc(a.text)}${a.why ? `<small>${esc(a.why)}</small>` : ''}</div><form method="post" action="/connaissance/agence/${a.id}/archive"><button class="icon-btn sm" title="Archiver">${icon('x')}</button></form></li>`).join('') || '<li class="muted small">Aucune règle pour l’instant.</li>'}</ul>
 <form method="post" action="/connaissance/agence" class="stack mt"><select name="kind"><option value="regle">Règle</option><option value="info">Info</option></select><input name="text" required placeholder="Ex. : jamais plus de 3 hashtags sur LinkedIn"><button class="btn primary sm">${icon('plus')}Ajouter une règle agence</button></form></template>`, flash, 'knowledge');
 }
+
+export { thumb, when, kpi, empty, KIND, notesBadge };

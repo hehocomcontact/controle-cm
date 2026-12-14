@@ -37,6 +37,21 @@ npm start                   # http://localhost:3000
 - **Rôles** : `cm` (ses clients seulement, affectés dans Équipe), `responsable` (tous les clients),
   `admin` (tout + gestion de l'équipe).
 - **Contestations** : la CM peut contester un verdict ; à revoir chaque mois pour ajuster fiches et consignes.
+- **Planning éditorial IA** (`/editorial`) : calendrier d'un mois par client (fiche + historique + temps forts),
+  idées envoyées dans Metricool en **brouillon** (`POST /v2/scheduler/posts`, `draft: true`) sur clic d'une CM.
+- **Studio** (`/studio`) et **médiathèque** (onglet client) : dépôt photos/vidéos ou import par lien, description IA,
+  propositions de posts par réseau avec aperçu, retouche (fal.ai edit), création d'image (`fal-ai/flux-2-pro`)
+  ou de vidéo (`fal-ai/kling-video/v3/pro/image-to-video`), envoi en brouillon. Fichiers dans `data/media/lib`
+  (servis publiquement sous `/media` pour que Metricool et fal.ai puissent les lire). ffmpeg fait les aperçus vidéo.
+- **Temps forts** (`/temps-forts`) : fêtes et saisons à 60 jours, clients sans post autour, création en lot.
+- **Commentaires** (`/commentaires`) : `GET /v2/inbox/post-comments` par réseau, classement et réponse proposés
+  par l'IA ; la réponse se publie dans l'Inbox Metricool.
+- **Alertes** (tableau de bord) : brouillons vides, refus, posts sans contrôle à 36 h, attente client, temps forts.
+- **Stratégie** (onglet client) : positionnement, piliers, réseaux, viralité, SEO local et GEO (audit web).
+- **Feed Instagram** (onglet client) : grille posts à venir + publiés, revue de cohérence IA.
+- **Rapports clients** (`/rapports`) : mensuel ou trimestriel, sur le modèle des reportings Héhocom ; PDF via
+  l'impression du navigateur ; lien public `/r/<jeton>` une fois publié.
+- **Espace client** (`/espace/<jeton>`, lien créé par un responsable) : posts à valider, rapports publiés, stats.
 
 ## Déployer
 
@@ -49,4 +64,6 @@ Hors Dokploy : `docker compose up -d --build` avec `DOMAIN` dans `.env` (Caddy g
 - `src/metricool.js` client API Metricool + données de démo
 - `src/analyze.js` prompt, schéma JSON et appel Claude
 - `src/criteria.js` référentiel des 20 critères et calcul du score
-- `src/views.js` pages HTML ; `public/style.css`
+- `src/views.js`, `src/views2.js`, `src/views3.js` pages HTML ; `public/style.css`
+- `src/editorial.js` planning éditorial + revue du feed ; `src/strategy.js` stratégie + rapports
+- `src/studio.js` médiathèque, propositions de posts, fal.ai (image, vidéo), réponses aux commentaires
