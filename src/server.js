@@ -180,7 +180,9 @@ function qualityControl(user, rows, scope) {
   for (const r of list) {
     if (!r.aid) { n.non++; items.push({ p: r, kind: 'non', text: 'Pas encore contrôlé par l’IA' }); continue; }
     const res = JSON.parse(r.result || '{}');
-    const bad = (res.criteres || []).filter((c) => c.status === 'pas_bon' || (c.status === 'ameliorer' && TYPO_CRIT.includes(c.id)));
+    const story = postFormat(r) === 'story'; const noText = String(r.text || '').trim().length < 3;
+    const bad = (res.criteres || []).filter((c) => c.status === 'pas_bon' || (c.status === 'ameliorer' && TYPO_CRIT.includes(c.id)))
+      .filter((c) => !story || !((CTRL_CAT[c.id] || 'texte') === 'texte' || (TYPO_CRIT.includes(c.id) && noText) || /légende|texte (du post )?(est )?vide/i.test(c.explication || '')));
     const typos = bad.filter((c) => TYPO_CRIT.includes(c.id));
     const errs = bad.filter((c) => !TYPO_CRIT.includes(c.id) && c.status === 'pas_bon' && label[c.id]?.blocking);
     let pushed = false;
@@ -198,6 +200,14 @@ function qualityControl(user, rows, scope) {
 // Onglet Contrôle : tous les points à reprendre (images, textes, fautes, retours client), triés par priorité.
 const CTRL_CAT = { T1: 'faute', V5: 'faute', V1: 'image', V2: 'image', V3: 'image', V4: 'image', C1: 'image', C2: 'image', C3: 'image', C4: 'image', E1: 'image', O2: 'image',
   E2: 'texte', E3: 'texte', E4: 'texte', O1: 'texte', O3: 'texte', T2: 'texte', T3: 'texte', T4: 'texte' };
+/** Format d'un post pour le Contrôle : story, reel, carrousel ou post (type Metricool, sinon nombre de médias). */
+function postFormat(p) {
+  const t = String(p.post_type || '').toLowerCase();
+  if (t.includes('story')) return 'story';
+  if (t.includes('reel') || t.includes('video') || t.includes('short')) return 'reel';
+  if (t.includes('carousel') || t.includes('carrousel') || JSON.parse(p.media || '[]').length > 1) return 'carrousel';
+  return 'post';
+}
 function controlIssues(user, { scope, days = 14 } = {}) {
   const ids = visibleBrands(user).map((b) => b.blog_id);
   if (!ids.length) return { items: [], hasMine: false, all: true, posts: 0 };
@@ -214,6 +224,7 @@ function controlIssues(user, { scope, days = 14 } = {}) {
   const marks = new Set(list.length ? db.prepare(`SELECT post_id || '|' || item_key k FROM control_marks WHERE post_id IN (${list.map(() => '?').join(',')})`).all(...list.map((r) => r.id)).map((m) => m.k) : []);
   const items = [];
   for (const r of list) {
+    r.format = postFormat(r);
     const d = Math.max(0, Math.round((Date.parse(r.publication_date.slice(0, 10)) - today.getTime()) / 864e5));
     const urg = d <= 1 ? 3 : d <= 3 ? 2 : d <= 7 ? 1 : 0;
     const add = (cat, base, text, fix = '', label = '', key = cat) => { const k = `${r.aid || 0}:${key}`; if (!marks.has(`${r.id}|${k}`)) items.push({ p: r, cat, text, fix, label, key: k, days: d, prio: base + urg }); };
@@ -222,9 +233,12 @@ function controlIssues(user, { scope, days = 14 } = {}) {
     if (!r.aid) { add('non', 1, 'Pas encore contrôlé par l’IA', 'Lancer le contrôle'); continue; }
     if (r.changed_at && r.analysis_at && r.changed_at > r.analysis_at) { add('non', 2, 'Modifié dans Metricool depuis le dernier contrôle', 'Le nouveau contrôle se lance tout seul à la prochaine synchronisation'); continue; }
     const res = JSON.parse(r.result || '{}');
+    // Story : pas de légende publiée, donc un texte vide ou court n'est pas une erreur ; seuls le visuel et les vraies fautes comptent.
+    const story = r.format === 'story'; const noText = String(r.text || '').trim().length < 3;
     for (const c of res.criteres || []) {
       if (c.status !== 'pas_bon' && c.status !== 'ameliorer') continue;
       const cat = CTRL_CAT[c.id] || 'texte';
+      if (story && (cat === 'texte' || (cat === 'faute' && noText) || /légende|texte (du post )?(est )?vide/i.test(c.explication || ''))) continue;
       const base = c.status === 'pas_bon' ? (crit[c.id]?.blocking ? 3 : 2) : (cat === 'faute' ? 2 : 0);
       add(cat, base, c.explication || crit[c.id]?.label || '', c.correction || '', crit[c.id]?.label || c.id, c.id);
     }
@@ -269,7 +283,9 @@ app.get('/controle', auth, (req, res) => {
   const days = [7, 14, 30].includes(Number(req.query.jours)) ? Number(req.query.jours) : 14;
   const data = controlIssues(req.user, { scope: req.query.qui, days });
   const cat = ['faute', 'image', 'texte', 'client', 'non'].includes(req.query.cat) ? req.query.cat : '';
-  res.send(controlPage({ user: req.user, ...data, cat, days, scope: data.all ? 'tout' : 'moi', flash: res.locals.flash }));
+  const fmt = ['post', 'carrousel', 'reel', 'story'].includes(req.query.fmt) ? req.query.fmt : '';
+  const niv = ['urgent', 'haute', 'normale'].includes(req.query.niv) ? req.query.niv : '';
+  res.send(controlPage({ user: req.user, ...data, cat, days, fmt, niv, scope: data.all ? 'tout' : 'moi', flash: res.locals.flash }));
 });
 
 app.get('/', auth, (req, res) => {

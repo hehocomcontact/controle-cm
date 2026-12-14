@@ -147,6 +147,7 @@ ${profileText(profile)}
 ${learnings ? `\nCE QUE L'ON SAIT DES GOÛTS DU CLIENT (à utiliser surtout pour E1-E4 et les corrections) :\n${learnings}\n` : ''}
 POST À CONTRÔLER
 Réseaux : ${networks.join(', ') || 'non précisé'}
+Format : ${post.post_type ? String(post.post_type).toLowerCase() : 'post'}${/story/i.test(post.post_type || '') ? " (story : pas de légende publiée, un texte vide est normal ; ne juge que le visuel et le texte incrusté éventuel)" : ''}
 Date de publication prévue : ${post.publication_date || 'non précisée'}
 Nombre de visuels joints : ${images.length}${skipped.length ? ` (non analysés : ${skipped.join(' ; ')})` : ''}
 Texte du post :
