@@ -8,7 +8,7 @@ import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetch
 import { AI_DEMO, analyzePost } from './analyze.js';
 import { researchProfile, learnHistory, learnFromFeedback } from './insights.js';
 import { startJob, jobView, getJob, recentJobs, runningJob } from './jobs.js';
-import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, planningPage, statsPage, PROFILE_FIELDS, POST_STATUS, CLIENT_STATUS } from './views.js';
+import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, planningPage, statsPage, homePage, searchPage, PROFILE_FIELDS, POST_STATUS, CLIENT_STATUS } from './views.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -31,7 +31,24 @@ app.use((req, res, next) => {
   next();
 });
 const flash = (req, msg) => { req.session.flash = msg; };
-const auth = (req, res, next) => (req.user ? next() : res.redirect('/login'));
+const auth = (req, res, next) => {
+  if (!req.user) return res.redirect('/login');
+  if (req.method === 'GET' && !req.path.startsWith('/jobs/') && !req.path.endsWith('.md')) {
+    try {
+      const ids = brandIdsOf(req.user);
+      if (ids.length) {
+        const ph = ids.map(() => '?').join(',');
+        const soon = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+        req.user.badges = db.prepare(`SELECT
+          SUM(p.client_status = 'refuse' OR a.color = 'rouge' OR p.unread_notes > 0 OR (a.id IS NULL AND p.client_status <> 'publie')) todo,
+          SUM(p.unread_notes > 0) feedback
+          FROM posts p ${LATEST} WHERE p.blog_id IN (${ph}) AND p.publication_date >= ? AND p.publication_date < ?`).get(...ids, yesterday(), soon);
+      }
+      req.user.jobs = recentJobs({ blogIds: ids, kinds: ['sync', 'analyze_batch'] }).filter((j) => j.status === 'running');
+    } catch (e) { console.error('badges', e.message); }
+  }
+  next();
+};
 const role = (...roles) => (req, res, next) => (roles.includes(req.user.role) ? next() : res.status(403).send('Accès refusé'));
 const seesAll = (u) => u.role !== 'cm';
 
@@ -79,6 +96,7 @@ const latestInsight = (blogId) => { const r = db.prepare('SELECT * FROM insights
 const activeLearnings = (blogId) => db.prepare('SELECT * FROM learnings WHERE blog_id = ? AND active = 1 ORDER BY id DESC').all(blogId);
 const clientFeedback = (blogId, limit = 200) => db.prepare(`SELECT f.*, p.publication_date FROM feedback f LEFT JOIN posts p ON p.id = f.post_id
   WHERE f.blog_id = ? ORDER BY f.created_at DESC LIMIT ?`).all(blogId, limit);
+const backTo = (req, def, extra = '') => { const b = String(req.body.back || ''); const base = b.startsWith('/') && !b.startsWith('//') ? b : def; return extra ? base + (base.includes('?') ? '&' : '?') + extra : base; };
 const brandIdsOf = (user) => visibleBrands(user).map((b) => b.blog_id);
 const LATEST = `LEFT JOIN analyses a ON a.id = (SELECT id FROM analyses WHERE post_id = p.id ORDER BY id DESC LIMIT 1)`;
 const yesterday = () => new Date(Date.now() - 864e5).toISOString().slice(0, 19);
@@ -125,15 +143,75 @@ async function runAnalysis(post, userId, job, offset = 0) {
 // ---------- Posts ----------
 app.get('/', auth, (req, res) => {
   const brands = visibleBrands(req.user);
+  const ids = brands.map((b) => b.blog_id);
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const in7 = new Date(today.getTime() + 7 * 864e5), in14 = new Date(today.getTime() + 14 * 864e5);
+  const monday = new Date(today); monday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
+  const sunday = new Date(monday.getTime() + 7 * 864e5);
+  const ph = ids.map(() => '?').join(',') || "''";
+  const rows = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
+    WHERE p.blog_id IN (${ph}) AND p.publication_date >= ? AND p.publication_date < ? ORDER BY p.publication_date`).all(...ids, iso(new Date(Math.min(monday, today))), iso(in14)) : [];
+  const upcoming = rows.filter((r) => r.publication_date >= iso(today) && r.publication_date < iso(in7));
+  const k = {
+    today: rows.filter((r) => r.publication_date.slice(0, 10) === iso(today)).length,
+    week: rows.filter((r) => r.publication_date >= iso(monday) && r.publication_date < iso(sunday)).length,
+    toFix: upcoming.filter((r) => r.color === 'rouge' || r.client_status === 'refuse').length,
+    waiting: upcoming.filter((r) => r.client_status === 'attente').length,
+    refused: upcoming.filter((r) => r.client_status === 'refuse').length,
+    coverage: upcoming.length ? Math.round((upcoming.filter((r) => r.aid).length / upcoming.length) * 100) : 0,
+  };
+  const reasonOf = (r) => (r.client_status === 'refuse' ? 'refuse' : r.color === 'rouge' ? 'rouge' : r.unread_notes ? 'notes' : !r.aid && r.client_status !== 'publie' ? 'non_analyse' : null);
+  const order = { refuse: 0, rouge: 1, notes: 2, non_analyse: 3 };
+  const todo = upcoming.map((r) => ({ ...r, reason: reasonOf(r) })).filter((r) => r.reason)
+    .sort((a, b) => order[a.reason] - order[b.reason] || a.publication_date.localeCompare(b.publication_date)).slice(0, 8);
+  const days = Array.from({ length: 14 }, (_, i) => { const d = new Date(today.getTime() + i * 864e5); const l = rows.filter((r) => r.publication_date.slice(0, 10) === iso(d));
+    return { label: i === 0 ? 'auj.' : d.toLocaleDateString('fr-FR', { weekday: 'narrow' }) + d.getDate(), total: l.length, ok: l.filter((r) => r.color === 'vert').length, today: i === 0 }; });
+  const byBrand = {};
+  for (const r of upcoming) { const c = (byBrand[r.blog_id] ||= { blog_id: r.blog_id, label: r.brand_label, refuse: 0, attente: 0, rouge: 0 }); if (r.client_status === 'refuse') c.refuse++; if (r.client_status === 'attente') c.attente++; if (r.color === 'rouge') c.rouge++; }
+  const clientsAttention = Object.values(byBrand).map((c) => {
+    const data = JSON.parse(db.prepare('SELECT data FROM client_profiles WHERE blog_id = ?').get(c.blog_id)?.data || '{}');
+    return { ...c, completion: Math.round((PROFILE_FIELDS.filter(([f]) => String(data[f] || '').trim()).length / PROFILE_FIELDS.length) * 100) };
+  }).map((c) => ({ ...c, w: c.refuse * 5 + c.rouge * 3 + c.attente + (c.completion < 50 ? 2 : 0) })).filter((c) => c.w > 0).sort((a, b) => b.w - a.w).slice(0, 6);
+  const feedback = ids.length ? db.prepare(`SELECT f.*, b.label AS brand_label FROM feedback f JOIN brands b ON b.blog_id = f.blog_id
+    WHERE f.blog_id IN (${ph}) AND f.is_client = 1 ORDER BY f.created_at DESC LIMIT 6`).all(...ids) : [];
+  const jobs = recentJobs({ blogIds: ids, kinds: ['sync', 'analyze_batch'] });
+  res.send(homePage({ user: req.user, k, todo, days, clientsAttention, feedback, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash }));
+});
+
+app.get('/posts', auth, (req, res) => {
+  const brands = visibleBrands(req.user);
   const brandFilter = brands.some((b) => b.blog_id === req.query.brand) ? req.query.brand : '';
   const cs = CLIENT_STATUS[req.query.client] ? req.query.client : '';
+  const view = req.query.view === 'todo' ? 'todo' : '';
   const ids = brandFilter ? [brandFilter] : brands.map((b) => b.blog_id);
-  const posts = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking FROM posts p
+  const all = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid FROM posts p
     JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
-    WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND (p.publication_date IS NULL OR p.publication_date >= ?) ${cs ? 'AND p.client_status = ?' : ''}
-    ORDER BY p.publication_date`).all(...ids, yesterday(), ...(cs ? [cs] : [])) : [];
+    WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND (p.publication_date IS NULL OR p.publication_date >= ?)
+    ORDER BY p.publication_date`).all(...ids, yesterday()) : [];
+  const isTodo = (p) => p.client_status === 'refuse' || p.color === 'rouge' || p.unread_notes > 0 || (!p.aid && p.client_status !== 'publie');
+  const counts = { all: all.length, todo: all.filter(isTodo).length };
+  for (const k of Object.keys(CLIENT_STATUS)) counts[k] = all.filter((p) => p.client_status === k).length;
+  const posts = all.filter((p) => (view ? isTodo(p) : cs ? p.client_status === cs : true));
   const jobs = recentJobs({ blogIds: ids, kinds: ['sync', 'analyze_batch'] });
-  res.send(dashboard({ user: req.user, posts, brands, brandFilter, clientFilter: cs, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash }));
+  res.send(dashboard({ user: req.user, posts, brands, brandFilter, clientFilter: cs, view, q: req.query.q || '', counts, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash }));
+});
+
+app.get('/search', auth, (req, res) => {
+  const q = String(req.query.q || '').trim().slice(0, 100);
+  if (!q) return res.redirect('/');
+  const brands = visibleBrands(req.user);
+  const ids = brands.map((b) => b.blog_id);
+  const norm = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const nq = norm(q);
+  const clients = brands.filter((b) => norm(b.label).includes(nq));
+  const like = `%${q}%`;
+  const ph = ids.map(() => '?').join(',') || "''";
+  const posts = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
+    WHERE p.blog_id IN (${ph}) AND (p.text LIKE ? OR b.label LIKE ? OR p.author LIKE ?) ORDER BY p.publication_date DESC LIMIT 40`).all(...ids, like, like, like) : [];
+  const feedback = ids.length ? db.prepare(`SELECT f.*, b.label AS brand_label FROM feedback f JOIN brands b ON b.blog_id = f.blog_id
+    WHERE f.blog_id IN (${ph}) AND (f.comment LIKE ? OR f.author LIKE ?) ORDER BY f.created_at DESC LIMIT 20`).all(...ids, like, like) : [];
+  res.send(searchPage({ user: req.user, q, clients, posts, feedback }));
 });
 
 app.post('/sync', auth, (req, res) => {
@@ -151,7 +229,7 @@ app.post('/sync', auth, (req, res) => {
     if (fb) { const k = job.add('Apprentissage des nouveaux retours client'); job.start(k); const l = await learnPending(); job.done(k, `${l} enseignement(s) ajouté(s)`); }
     return { message: `${n} post(s) synchronisé(s), ${fb} nouveau(x) retour(s) client${errors ? `, ${errors} client(s) en erreur` : ''}.` };
   });
-  res.redirect('/' + (req.body.brand ? `?brand=${encodeURIComponent(req.body.brand)}&job=${id}` : `?job=${id}`));
+  res.redirect(backTo(req, '/posts' + (req.body.brand ? `?brand=${encodeURIComponent(req.body.brand)}` : ''), `job=${id}`));
 });
 
 function loadPost(req, res) {
@@ -187,7 +265,7 @@ app.post('/analyze-pending', auth, (req, res) => {
   const pending = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label FROM posts p JOIN brands b ON b.blog_id = p.blog_id
     WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND p.publication_date >= ? AND p.client_status NOT IN ('publie')
     AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.post_id = p.id) ORDER BY p.publication_date LIMIT 20`).all(...ids, yesterday()) : [];
-  if (!pending.length) { flash(req, 'Aucun post à venir sans analyse.'); return res.redirect('/' + (req.body.brand ? `?brand=${encodeURIComponent(req.body.brand)}` : '')); }
+  if (!pending.length) { flash(req, 'Aucun post à venir sans analyse.'); return res.redirect(backTo(req, '/posts')); }
   const fmt = (d) => (d ? new Date(d).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
   const id = startJob({ kind: 'analyze_batch', label: `Analyse IA de ${pending.length} post(s)`, blogId: req.body.brand || null, userId: req.user.id,
     steps: pending.map((p) => `${p.brand_label} · ${fmt(p.publication_date)}`), units: pending.length }, async (job) => {
@@ -199,7 +277,7 @@ app.post('/analyze-pending', auth, (req, res) => {
     }
     return { message: `${ok} post(s) analysé(s)${ko ? `, ${ko} en erreur` : ''}.` };
   });
-  res.redirect('/' + (req.body.brand ? `?brand=${encodeURIComponent(req.body.brand)}&job=${id}` : `?job=${id}`));
+  res.redirect(backTo(req, '/posts' + (req.body.brand ? `?brand=${encodeURIComponent(req.body.brand)}` : ''), `job=${id}`));
 });
 
 app.post('/posts/:id/status', auth, (req, res) => {
