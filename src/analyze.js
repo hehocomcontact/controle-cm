@@ -109,7 +109,7 @@ function learningsText(insight, feedback) {
     if (insight.aime_pas?.length) parts.push(`Le client / son audience n'aime pas :\n${l(insight.aime_pas)}`);
     if (insight.recommandations?.length) parts.push(`Recommandations :\n${l(insight.recommandations)}`);
   }
-  if (feedback?.length) parts.push(`Derniers retours du client sur des posts :\n${feedback.map((f) => `  • ${f.verdict} : ${f.comment || '(sans commentaire)'}`).join('\n')}`);
+  if (feedback?.length) parts.push(`Derniers retours du client (ceux marqués « SUR CE POST » concernent le post contrôlé : vérifie qu'ils ont bien été pris en compte, sinon c'est un point bloquant) :\n${feedback.map((f) => `  • ${f.verdict} : ${f.comment || '(sans commentaire)'}`).join('\n')}`);
   return parts.join('\n');
 }
 

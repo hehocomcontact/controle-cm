@@ -46,7 +46,7 @@ const PLAN_SCHEMA = {
 };
 
 /** Étape 1 : Claude prépare le nouveau texte et la consigne d'image. */
-export async function planRetouch({ post, brand, profileText, learnings, points, instruction, media }) {
+export async function planRetouch({ post, brand, profileText, learnings, points, instruction, media, postFeedback = [] }) {
   if (AI_DEMO) return { modifier_texte: true, nouveau_texte: `${post.text || ''}`.replace('des ce soir', 'dès ce soir'), modifier_image: media.length > 0, image_index: 0, modele: 'flux',
     prompt_image: 'Align the cushions on the back bench, keep everything else identical.', raison_modele: 'Démo : retouche photo réaliste.', changements: ['(démo) Correction de l’accent sur « dès »', '(démo) Coussins réalignés'] };
   const imgs = [];
@@ -54,7 +54,7 @@ export async function planRetouch({ post, brand, profileText, learnings, points,
   const r = await call({
     model: MODEL, max_tokens: 8000, thinking: { type: 'adaptive' }, output_config: { effort: 'medium', format: betaJSONSchemaOutputFormat(PLAN_SCHEMA) },
     system: `Tu es directeur artistique et correcteur pour une agence de social media. On te donne un post, les points de correction validés par la community manager et ce qu'on sait du client.
-Applique UNIQUEMENT les points validés (et la consigne libre éventuelle), rien d'autre.
+Applique UNIQUEMENT les points validés (et la consigne libre éventuelle), rien d'autre. Les retours du client sur ce post priment : ta correction ne doit jamais aller contre ce qu'il a demandé ou refusé.
 Texte : garde le ton, la longueur, les emojis et hashtags du client ; corrige seulement ce qui est demandé. Si aucun point ne concerne le texte, modifier_texte = false.
 Image : si un point concerne le visuel, rédige une consigne d'édition en anglais pour un modèle d'édition d'image : décris précisément le changement, puis demande explicitement de conserver à l'identique le cadrage, les personnes, les produits, les couleurs de marque et tout le reste. Choisis le modèle :
 ${Object.entries(FAL_MODELS).map(([k, m]) => `- ${k} : ${m.usage}`).join('\n')}
@@ -64,6 +64,7 @@ CE QU'ON SAIT DU CLIENT :
 ${profileText || '(fiche vide)'}
 ${learnings.length ? `GOÛTS APPRIS :\n${learnings.map((l) => `- [${l.kind}] ${l.text}`).join('\n')}` : ''}
 
+${postFeedback.length ? `RETOURS DU CLIENT SUR CE POST (à respecter en priorité) :\n${postFeedback.map((f) => `- ${f.created_at.slice(0, 10)} · ${f.verdict === 'refuse' ? 'REFUSÉ' : f.verdict === 'modifs' ? 'modification demandée' : f.verdict || 'commentaire'}${f.comment ? ` : « ${f.comment} »` : ''}`).join('\n')}\n` : ''}
 TEXTE ACTUEL DU POST :
 ${post.text || '(aucun texte)'}
 

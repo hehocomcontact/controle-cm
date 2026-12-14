@@ -157,6 +157,10 @@ async function runAnalysis(post, userId, job, offset = 0) {
   const brand = getBrand(post.blog_id);
   const map = { images: offset, ia: offset + 2, score: offset + 3 };
   job?.start(offset + 1); const ctx = learningContext(post.blog_id);
+  // Les retours du client sur CE post passent en tête (refus, modification demandée, commentaire).
+  const own = db.prepare("SELECT verdict, comment FROM feedback WHERE post_id = ? AND is_client = 1 AND (comment <> '' OR verdict = 'refuse') ORDER BY created_at DESC LIMIT 8").all(post.id)
+    .map((f) => ({ verdict: `SUR CE POST (${f.verdict})`, comment: f.comment }));
+  ctx.feedback = [...own, ...ctx.feedback.filter((f) => !own.some((o) => o.comment === f.comment))];
   job?.done(offset + 1, `${ctx.insight ? 'goûts appris' : 'pas encore d’apprentissage'} · ${ctx.feedback.length} retour(s) · ${ctx.references.length} visuel(s) de référence`);
   const step = (k, state, detail) => { if (!job) return; if (state === 'doing') job.start(map[k], detail); else job.done(map[k], detail); };
   const r = await analyzePost(post, brand, getProfile(post.blog_id), { ...ctx, step });
@@ -394,7 +398,8 @@ app.post('/posts/:id/retouch', auth, (req, res) => {
     job.start(0);
     const profile = getProfile(post.blog_id);
     const ptext = Object.entries(profile).filter(([, v]) => String(v || '').trim()).map(([k, v]) => `${PROFILE_FIELDS.find(([f]) => f === k)?.[1] || k} : ${v}`).join('\n');
-    const pl = await planRetouch({ post, brand, profileText: ptext, learnings: activeLearnings(post.blog_id).slice(0, 30), points, instruction, media });
+    const postFeedback = db.prepare("SELECT verdict, author, comment, created_at FROM feedback WHERE post_id = ? AND is_client = 1 AND (comment <> '' OR verdict = 'refuse') ORDER BY created_at DESC LIMIT 10").all(post.id);
+    const pl = await planRetouch({ post, brand, profileText: ptext, learnings: activeLearnings(post.blog_id).slice(0, 30), points, instruction, media, postFeedback });
     job.done(0, [pl.modifier_texte && 'texte réécrit', pl.modifier_image && `image → ${FAL_MODELS[pl.modele]?.label}`].filter(Boolean).join(' · ') || 'rien à modifier');
     let newMedia = null, model = null;
     const idx = Math.max(0, Math.min(media.length - 1, pl.image_index || 0));
