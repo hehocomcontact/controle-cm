@@ -5,7 +5,21 @@ import { CRITERIA, computeScore } from './criteria.js';
 
 export const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
 export const AI_DEMO = !process.env.ANTHROPIC_API_KEY;
-export const client = AI_DEMO ? null : new Anthropic();
+/**
+ * Textes coupés au milieu d'un emoji (slice) = « surrogate » isolé, que l'API refuse (« not valid JSON »).
+ * Toutes les requêtes passent par wellFormed() avant l'envoi.
+ */
+export const wellFormed = (v) => (typeof v === 'string' ? v.toWellFormed() : Array.isArray(v) ? v.map(wellFormed)
+  : v && typeof v === 'object' && v.constructor === Object ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, wellFormed(x)])) : v);
+function makeClient() {
+  const c = new Anthropic();
+  const m = c.beta.messages;
+  const create = m.create.bind(m), parse = m.parse.bind(m);
+  m.create = (p, o) => create(wellFormed(p), o);
+  m.parse = (p, o) => parse(wellFormed(p), o);
+  return c;
+}
+export const client = AI_DEMO ? null : makeClient();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
