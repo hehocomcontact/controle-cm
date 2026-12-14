@@ -167,9 +167,12 @@ const POINT = { type: 'object', additionalProperties: false, required: ['point',
   point: { type: 'string' }, preuve: { type: 'string', description: 'Sur quoi repose ce constat (posts, chiffres, retours).' } } };
 const INSIGHT_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['synthese', 'aime', 'aime_pas', 'formats_gagnants', 'sujets_gagnants', 'moments', 'recommandations', 'ajouts_fiche', 'fiabilite', 'fiabilite_raison'],
+  required: ['synthese', 'par_reseau', 'aime', 'aime_pas', 'formats_gagnants', 'sujets_gagnants', 'moments', 'recommandations', 'ajouts_fiche', 'fiabilite', 'fiabilite_raison'],
   properties: {
     synthese: { type: 'string', description: '3 à 4 phrases.' },
+    par_reseau: { type: 'array', description: 'Un bilan par réseau présent dans les données (Instagram, Facebook, LinkedIn, TikTok…).', items: { type: 'object', additionalProperties: false,
+      required: ['reseau', 'posts', 'engagement_moyen', 'ce_qui_marche', 'ce_qui_marche_pas'], properties: { reseau: { type: 'string' }, posts: { type: 'integer' },
+        engagement_moyen: { type: 'number' }, ce_qui_marche: { type: 'string' }, ce_qui_marche_pas: { type: 'string' } } } },
     aime: { type: 'array', items: POINT, description: 'Ce que le client et/ou son audience apprécient.' },
     aime_pas: { type: 'array', items: POINT, description: 'Ce qui déplaît, est refusé ou sous-performe.' },
     formats_gagnants: { type: 'array', items: { type: 'string' } },

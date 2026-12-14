@@ -11,7 +11,7 @@ import { AI_DEMO, analyzePost } from './analyze.js';
 import { researchProfile, learnHistory, learnFromFeedback } from './insights.js';
 import { runLynx, toolLabel, lastText } from './lynx.js';
 import { startJob, jobView, getJob, recentJobs, runningJob } from './jobs.js';
-import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, planningPage, statsPage, homePage, searchPage, lynxPage, PROFILE_FIELDS, POST_STATUS, CLIENT_STATUS } from './views.js';
+import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, planningPage, statsPage, homePage, searchPage, lynxPage, knowledgePage, PROFILE_FIELDS, POST_STATUS, CLIENT_STATUS } from './views.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -106,6 +106,12 @@ const LATEST = `LEFT JOIN analyses a ON a.id = (SELECT id FROM analyses WHERE po
 const yesterday = () => new Date(Date.now() - 864e5).toISOString().slice(0, 19);
 
 /** Contexte « goûts du client » envoyé à l'IA lors du contrôle d'un post. */
+const AGENCY = '_agence';
+function learningContextRest(blogId) {
+  const feedback = db.prepare(`SELECT verdict, comment FROM feedback WHERE blog_id = ? AND is_client = 1 AND (comment <> '' OR verdict = 'refuse') ORDER BY created_at DESC LIMIT 12`).all(blogId);
+  const refs = db.prepare(`SELECT media FROM posts WHERE blog_id = ? AND client_status IN ('valide','publie') AND media <> '[]' ORDER BY publication_date DESC LIMIT 3`).all(blogId).map((r) => JSON.parse(r.media)[0]).filter(Boolean);
+  return { feedback, references: refs };
+}
 function learningContext(blogId) {
   const ins = latestInsight(blogId)?.data || null;
   const learned = activeLearnings(blogId).slice(0, 25);
@@ -115,6 +121,11 @@ function learningContext(blogId) {
     aime_pas: [...(ins?.aime_pas || []), ...learned.filter((l) => l.kind === 'aime_pas').map((l) => l.text)],
     recommandations: [...(ins?.recommandations || []), ...learned.filter((l) => ['regle', 'info'].includes(l.kind)).map((l) => l.text)],
   } : null;
+  const agency = activeLearnings(AGENCY).slice(0, 15).map((l) => `[Règle agence] ${l.text}`);
+  if (agency.length) {
+    if (insight) insight.recommandations.push(...agency);
+    else return { insight: { synthese: '', aime: [], aime_pas: [], recommandations: agency }, ...learningContextRest(blogId) };
+  }
   const feedback = db.prepare(`SELECT verdict, comment FROM feedback WHERE blog_id = ? AND is_client = 1 AND (comment <> '' OR verdict = 'refuse')
     ORDER BY created_at DESC LIMIT 12`).all(blogId);
   // Visuels de posts récemment validés par le client : référence de ce qu'il accepte.
@@ -302,6 +313,49 @@ app.post('/retouches/:rid/:action', auth, async (req, res) => {
   res.redirect(back);
 });
 
+// ---------- Connaissance IA (mémoire par client + générale, carte) ----------
+function knowledgeData(user) {
+  const brands = visibleBrands(user);
+  const NETS = {};
+  const clients = brands.map((b) => {
+    const profile = getProfile(b.blog_id);
+    const filled = PROFILE_FIELDS.filter(([k]) => String(profile[k] || '').trim());
+    const learned = activeLearnings(b.blog_id);
+    const ins = latestInsight(b.blog_id);
+    const nets = db.prepare('SELECT networks FROM posts WHERE blog_id = ? LIMIT 400').all(b.blog_id).flatMap((r) => JSON.parse(r.networks || '[]'));
+    const netCount = {}; for (const n of nets) { netCount[n] = (netCount[n] || 0) + 1; NETS[n] = (NETS[n] || 0) + 1; }
+    const fb = db.prepare("SELECT COUNT(*) n, SUM(verdict = 'refuse') r FROM feedback WHERE blog_id = ? AND is_client = 1").get(b.blog_id);
+    return { id: b.blog_id, label: b.label, completion: Math.round((filled.length / PROFILE_FIELDS.length) * 100),
+      fiche: Object.fromEntries(filled.map(([k, l]) => [l, String(profile[k]).slice(0, 400)])),
+      aime: [...(ins?.data.aime || []).map((x) => x.point), ...learned.filter((l) => l.kind === 'aime').map((l) => l.text)].slice(0, 12),
+      aime_pas: [...(ins?.data.aime_pas || []).map((x) => x.point), ...learned.filter((l) => l.kind === 'aime_pas').map((l) => l.text)].slice(0, 12),
+      regles: learned.filter((l) => ['regle', 'info'].includes(l.kind)).map((l) => l.text).slice(0, 12),
+      synthese: ins?.data.synthese || '', par_reseau: ins?.data.par_reseau || [], recommandations: ins?.data.recommandations || [],
+      historique: ins ? { mois: ins.months, date: ins.created_at, fiabilite: ins.data.fiabilite } : null,
+      reseaux: netCount, retours: fb.n || 0, refus: fb.r || 0, apprentissages: learned.length };
+  });
+  return { clients, networks: NETS, agency: activeLearnings(AGENCY) };
+}
+
+app.get('/connaissance', auth, (req, res) => res.send(knowledgePage({ user: req.user, ...knowledgeData(req.user), jobs: recentJobs({ kinds: ['history_all'] }), flash: res.locals.flash })));
+app.post('/connaissance/agence', auth, (req, res) => {
+  const text = String(req.body.text || '').trim().slice(0, 500);
+  const kind = ['regle', 'info', 'aime', 'aime_pas'].includes(req.body.kind) ? req.body.kind : 'regle';
+  if (text) db.prepare(`INSERT INTO learnings (blog_id, kind, text, why, source, created_at, created_by) VALUES (?, ?, ?, ?, 'CM', ?, ?)`).run(AGENCY, kind, text, String(req.body.why || '').slice(0, 500), now(), req.user.id);
+  res.redirect('/connaissance');
+});
+app.post('/connaissance/agence/:id/archive', auth, (req, res) => {
+  db.prepare('UPDATE learnings SET active = 0 WHERE id = ? AND blog_id = ?').run(req.params.id, AGENCY);
+  res.redirect('/connaissance');
+});
+app.get('/connaissance/export.md', auth, (req, res) => {
+  const d = knowledgeData(req.user);
+  const l = (a) => a.map((x) => `- ${x}`).join('\n') || '- —';
+  const md = [`---\ntitre: Connaissance Control CM\ndate: ${now().slice(0, 10)}\n---\n`, '# Mémoire de l’agence', l(d.agency.map((x) => `[${x.kind}] ${x.text}`)), '',
+    ...d.clients.map((c) => `## [[${c.label}]]\nFiche remplie à ${c.completion} % · ${c.apprentissages} apprentissage(s) · ${c.retours} retour(s) client\n\n${c.synthese ? `> ${c.synthese}\n\n` : ''}### Aime\n${l(c.aime)}\n\n### N’aime pas\n${l(c.aime_pas)}\n\n### Règles\n${l(c.regles)}\n\n### Par réseau\n${l(c.par_reseau.map((r) => `[[${r.reseau}]] : ${r.ce_qui_marche} / à éviter : ${r.ce_qui_marche_pas}`))}\n\n### Fiche\n${Object.entries(c.fiche).map(([k, v]) => `**${k}** : ${v}`).join('\n\n')}\n`)].join('\n');
+  res.set('content-type', 'text/markdown; charset=utf-8').set('content-disposition', 'attachment; filename="connaissance-control-cm.md"').send(md);
+});
+
 // ---------- Lynx : assistant IA ----------
 db.exec(`CREATE TABLE IF NOT EXISTS lynx_convs (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT, messages TEXT NOT NULL DEFAULT '[]',
@@ -376,7 +430,7 @@ function lynxTools(user) {
         GROUP BY b.blog_id ORDER BY prevus DESC`).all(...ids, day(from) || '2000-01-01', day(to) || '2100-01-01');
     },
     save_learning: ({ client, kind, text, why }) => {
-      const b = findClient(client);
+      const b = /^(agence|hehocom|general|général)$/i.test(String(client).trim()) ? { blog_id: AGENCY, label: 'Agence (règle générale)' } : findClient(client);
       if (!['aime', 'aime_pas', 'regle', 'info'].includes(kind) || !String(text || '').trim()) throw new Error('Enseignement invalide.');
       db.prepare(`INSERT INTO learnings (blog_id, kind, text, why, source, created_at, created_by) VALUES (?, ?, ?, ?, 'Lynx', ?, ?)`).run(b.blog_id, kind, String(text).slice(0, 500), String(why || '').slice(0, 500), now(), user.id);
       return { ok: true, client: b.label };
@@ -723,36 +777,79 @@ app.post('/clients/:blogId/research', auth, clientGuard, (req, res) => {
 });
 
 // Analyse de l'historique : posts publiés + stats, validations, refus et commentaires du client.
+const HISTORY_STEPS = ['Posts et retours client sur la période (Metricool)', 'Statistiques des posts publiés', 'Décisions internes et contestations', 'Sélection des posts marquants et de leurs visuels', 'Analyse IA : ce que le client aime / n’aime pas', 'Enregistrement des apprentissages'];
+
+/** Analyse de l'historique d'un client. `rep(i, state, detail)` reçoit l'avancement des étapes HISTORY_STEPS. */
+async function runHistory(blogId, months, userId, rep) {
+  const brand = getBrand(blogId);
+  rep(0, 'doing');
+  const sched = storePosts(blogId, await fetchScheduled(blogId, { pastDays: Math.round(months * 30.5), days: 0 }));
+  rep(0, 'done', `${sched.posts} post(s), ${sched.newFeedback} nouveau(x) retour(s)`);
+  rep(1, 'doing');
+  const { posts: published, errors } = await fetchPublished(brand, months, (net, type, n) => rep(1, 'doing', `${net}/${type} : ${n < 0 ? 'indisponible' : `${n} post(s)`}`));
+  rep(1, 'done', `${published.length} post(s) publié(s) avec statistiques${errors.length ? ` · ${errors.length} source(s) indisponible(s)` : ''}`);
+  rep(2, 'doing');
+  const since = new Date(Date.now() - months * 30.5 * 864e5).toISOString();
+  const internal = {
+    decisions: db.prepare(`SELECT l.created_at date, l.status, l.comment, p.text FROM status_log l JOIN posts p ON p.id = l.post_id WHERE p.blog_id = ? AND l.created_at >= ? ORDER BY l.id DESC LIMIT 60`).all(blogId, since),
+    feedback: db.prepare(`SELECT created_at date, verdict, comment, post_text text FROM feedback WHERE blog_id = ? AND is_client = 1 AND created_at >= ? ORDER BY created_at DESC LIMIT 120`).all(blogId, since),
+    contests: db.prepare(`SELECT c.criterion, c.comment FROM contestations c JOIN analyses a ON a.id = c.analysis_id JOIN posts p ON p.id = a.post_id WHERE p.blog_id = ? AND c.created_at >= ? LIMIT 40`).all(blogId, since),
+  };
+  rep(2, 'done', `${internal.feedback.length} retour(s) client, ${internal.decisions.length} décision(s), ${internal.contests.length} contestation(s)`);
+  const keys = { selection: 3, ia: 4 };
+  const data = await learnHistory({ brand, profile: getProfile(blogId), months, published, internal, step: (k, st, d) => rep(keys[k], st, d) });
+  rep(5, 'doing');
+  const stats = { months, published: published.length, feedback: internal.feedback.length, refusals: internal.feedback.filter((f) => f.verdict === 'refuse').length, errors };
+  db.prepare('INSERT INTO insights (blog_id, months, data, stats, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(blogId, months, JSON.stringify(data), JSON.stringify(stats), now(), userId);
+  const n = await learnPending(blogId);
+  rep(5, 'done', `${n} enseignement(s) tiré(s) des retours`);
+  return { published: published.length, data };
+}
+
 app.post('/clients/:blogId/history', auth, clientGuard, (req, res) => {
   const blogId = req.params.blogId; const brand = getBrand(blogId);
   const months = [1, 3, 6, 12].includes(Number(req.body.months)) ? Number(req.body.months) : 3;
   const running = runningJob('history', blogId);
-  const id = running?.id || startJob({ kind: 'history', label: `Analyse de l'historique sur ${months} mois · ${brand.label}`, blogId, userId: req.user.id, units: Math.max(1, months / 3),
-    steps: ['Posts et retours client sur la période (Metricool)', 'Statistiques des posts publiés', 'Décisions internes et contestations', 'Sélection des posts marquants et de leurs visuels', 'Analyse IA : ce que le client aime / n’aime pas', 'Enregistrement des apprentissages'] }, async (job) => {
-    job.start(0);
-    const sched = storePosts(blogId, await fetchScheduled(blogId, { pastDays: Math.round(months * 30.5), days: 0 }));
-    job.done(0, `${sched.posts} post(s), ${sched.newFeedback} nouveau(x) retour(s)`);
-    job.start(1);
-    const { posts: published, errors } = await fetchPublished(brand, months, (net, type, n) => job.start(1, `${net}/${type} : ${n < 0 ? 'indisponible' : `${n} post(s)`}`));
-    job.done(1, `${published.length} post(s) publié(s) avec statistiques${errors.length ? ` · ${errors.length} source(s) indisponible(s)` : ''}`);
-    job.start(2);
-    const since = new Date(Date.now() - months * 30.5 * 864e5).toISOString();
-    const internal = {
-      decisions: db.prepare(`SELECT l.created_at date, l.status, l.comment, p.text FROM status_log l JOIN posts p ON p.id = l.post_id WHERE p.blog_id = ? AND l.created_at >= ? ORDER BY l.id DESC LIMIT 60`).all(blogId, since),
-      feedback: db.prepare(`SELECT created_at date, verdict, comment, post_text text FROM feedback WHERE blog_id = ? AND is_client = 1 AND created_at >= ? ORDER BY created_at DESC LIMIT 120`).all(blogId, since),
-      contests: db.prepare(`SELECT c.criterion, c.comment FROM contestations c JOIN analyses a ON a.id = c.analysis_id JOIN posts p ON p.id = a.post_id WHERE p.blog_id = ? AND c.created_at >= ? LIMIT 40`).all(blogId, since),
-    };
-    job.done(2, `${internal.feedback.length} retour(s) client, ${internal.decisions.length} décision(s), ${internal.contests.length} contestation(s)`);
-    const keys = { selection: 3, ia: 4 };
-    const data = await learnHistory({ brand, profile: getProfile(blogId), months, published, internal, step: (k, st, d) => job.set(keys[k], st, d) });
-    job.start(5);
-    const stats = { months, published: published.length, feedback: internal.feedback.length, refusals: internal.feedback.filter((f) => f.verdict === 'refuse').length, errors };
-    db.prepare('INSERT INTO insights (blog_id, months, data, stats, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(blogId, months, JSON.stringify(data), JSON.stringify(stats), now(), req.user.id);
-    const n = await learnPending(blogId);
-    job.done(5, `${n} enseignement(s) tiré(s) des retours`);
+  const uid = req.user.id;
+  const id = running?.id || startJob({ kind: 'history', label: `Analyse de l'historique sur ${months} mois · ${brand.label}`, blogId, userId: uid, units: Math.max(1, months / 3),
+    steps: HISTORY_STEPS }, async (job) => {
+    await runHistory(blogId, months, uid, (i, st, d) => job.set(i, st, d));
     return { message: 'Apprentissages mis à jour.', redirect: `/clients/${encodeURIComponent(blogId)}?tab=apprentissages` };
   });
   res.redirect(`${back(req, 'apprentissages')}&job=${id}`);
+});
+
+// Analyse complète de tous les clients (historique + fiche si presque vide), un client après l'autre.
+app.post('/connaissance/analyse-tout', auth, role('admin', 'responsable'), (req, res) => {
+  const months = [3, 6, 12].includes(Number(req.body.months)) ? Number(req.body.months) : 12;
+  const onlyMissing = req.body.only_missing === '1';
+  if (runningJob('history_all', null) || db.prepare("SELECT id FROM jobs WHERE kind = 'history_all' AND status = 'running'").get()) { flash(req, 'Une analyse complète est déjà en cours.'); return res.redirect('/connaissance'); }
+  const brands = visibleBrands(req.user).filter((b) => !onlyMissing || !latestInsight(b.blog_id));
+  const uid = req.user.id;
+  const id = startJob({ kind: 'history_all', label: `Analyse ${months} mois de ${brands.length} client(s)`, userId: uid, units: brands.length, steps: brands.map((b) => b.label) }, async (job) => {
+    let ok = 0, ko = 0;
+    for (const [i, b] of brands.entries()) {
+      job.start(i, 'historique…');
+      try {
+        const r = await runHistory(b.blog_id, months, uid, (k, st, d) => { if (st === 'doing') job.start(i, `${HISTORY_STEPS[k]}${d ? ` · ${d}` : ''}`); });
+        const profile = getProfile(b.blog_id);
+        const filled = PROFILE_FIELDS.filter(([k]) => String(profile[k] || '').trim()).length;
+        let extra = '';
+        if (filled < 3) {
+          job.start(i, 'fiche : recherche web…');
+          const posts = db.prepare('SELECT text FROM posts WHERE blog_id = ? ORDER BY publication_date DESC LIMIT 30').all(b.blog_id);
+          const prop = await researchProfile({ brand: b, profile, posts, step: (k, st, d) => { if (st === 'doing') job.start(i, `fiche : ${k}${d ? ` · ${d}` : ''}`); } });
+          const merged = { ...profile };
+          for (const [k] of PROFILE_FIELDS) if (!String(merged[k] || '').trim() && String(prop.champs?.[k] || '').trim()) merged[k] = prop.champs[k];
+          saveProfile(b.blog_id, merged, uid);
+          extra = ' · fiche pré-remplie (à relire)';
+        }
+        ok++; job.done(i, `${r.published} post(s) publiés analysés${extra}`);
+      } catch (e) { ko++; job.fail(i, e.message.slice(0, 140)); }
+    }
+    return { message: `${ok} client(s) analysé(s)${ko ? `, ${ko} en erreur` : ''}.`, redirect: '/connaissance' };
+  });
+  res.redirect(`/connaissance?job=${id}`);
 });
 
 // Ajouter une suggestion de l'IA à un champ de la fiche.

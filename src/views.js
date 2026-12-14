@@ -45,6 +45,7 @@ const ICONS = {
   copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   lynx: '<path d="M4 3l4 5h8l4-5v9a8 8 0 0 1-16 0z"/><path d="M9 13h.01M15 13h.01M10 17l2 1 2-1"/>',
+  brain: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><circle cx="12" cy="11" r="2"/><path d="M8 7.2l2.4 2.6M16 8.2l-2.4 1.8M12 13v2.5"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>', plus: '<path d="M12 5v14M5 12h14"/>', send: '<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>',
 };
 export const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -62,7 +63,7 @@ export function layout(title, user, body, flash, active = '') {
   const b = user?.badges || {};
   const nav = [
     ['Pilotage', [['/', 'home', 'Tableau de bord', 'home'], ['/lynx', 'lynx', 'Lynx', 'lynx'], ['/posts', 'posts', 'Posts', 'posts', b.todo], ['/planning', 'calendar', 'Planning', 'planning'], ['/stats', 'chart', 'Statistiques', 'stats']]],
-    ['Clients', [['/clients', 'clients', 'Comptes clients', 'clients', b.feedback]]],
+    ['Clients', [['/clients', 'clients', 'Comptes clients', 'clients', b.feedback], ['/connaissance', 'brain', 'Connaissance IA', 'knowledge']]],
     ...(user?.role === 'admin' ? [['Administration', [['/admin/users', 'team', 'Équipe', 'team']]]] : []),
   ];
   const head = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -315,6 +316,7 @@ export function clientPage({ user, brand, profile, proposal, insight, learnings,
     body = `${board}
 ${ins ? `<section class="panel"><div class="panel-head"><h2>Analyse de l’historique · ${insight.months} mois</h2><span class="chip ${ins.fiabilite === 'bonne' ? 'vert' : ins.fiabilite === 'moyenne' ? 'jaune' : 'gris'}">fiabilité ${esc(ins.fiabilite)}</span></div>
 <p class="lead">${esc(ins.synthese)}</p><p class="muted small">${insight.stats?.published ?? 0} posts publiés · ${insight.stats?.feedback ?? 0} retours client · ${insight.stats?.refusals ?? 0} refus · ${when(insight.created_at)} · ${esc(ins.fiabilite_raison)}</p>
+${ins.par_reseau?.length ? `<h3>Par réseau</h3><div class="grid three">${ins.par_reseau.map((r) => `<div class="sub-card"><h3><span class="net net-${esc(String(r.reseau).toLowerCase())}">${esc(r.reseau)}</span> <span class="muted small">${r.posts} posts · eng. ${Math.round(r.engagement_moyen)}</span></h3><p class="small">✓ ${esc(r.ce_qui_marche)}</p><p class="small muted">✗ ${esc(r.ce_qui_marche_pas)}</p></div>`).join('')}</div>` : ''}
 <div class="grid three"><div class="sub-card"><h3>Formats qui marchent</h3><ul>${ins.formats_gagnants.map((x) => `<li>${esc(x)}</li>`).join('') || '<li class="muted">—</li>'}</ul></div>
 <div class="sub-card"><h3>Sujets qui marchent</h3><ul>${ins.sujets_gagnants.map((x) => `<li>${esc(x)}</li>`).join('') || '<li class="muted">—</li>'}</ul></div>
 <div class="sub-card"><h3>Meilleurs moments</h3><p>${esc(ins.moments || '—')}</p></div></div>
@@ -494,4 +496,71 @@ export function lynxPage({ user, convs, conv, msgs, jobs, prompt, flash }) {
     + (conv.error ? `<div class="alert error">${icon('alert')}Lynx n’a pas pu répondre : ${esc(conv.error)}. Votre message est remis dans la zone de saisie.</div>` : '') : welcome}</div>
 ${input}<p class="lynx-note muted small">Lynx contrôle et recommande, il ne modifie rien dans Metricool. Les contrôles lancés coûtent environ 40 s par post.</p></section></div>
 ${jobsPanel(jobs.filter((j) => j.status !== 'done'))}<script>const t=document.getElementById('thread');if(t)t.scrollTop=t.scrollHeight</script>`, flash, 'lynx');
+}
+
+/** Connaissance IA : carte (graphe) de la mémoire par client et de la mémoire générale de l'agence. */
+export function knowledgePage({ user, clients, networks, agency, jobs = [], flash }) {
+  const withHist = clients.filter((c) => c.historique).length;
+  const totalL = clients.reduce((a, c) => a + c.apprentissages, 0);
+  const data = JSON.stringify({ clients, networks, agency: agency.map((a) => ({ kind: a.kind, text: a.text })) }).replace(/</g, '\\u003c');
+  return layout('Connaissance IA', user, `${pageHead('Connaissance IA', 'Ce que l’IA sait de chaque client et de l’agence. Chaque contrôle, retour client et analyse l’enrichit.',
+  `${user.role !== 'cm' ? `<form method="post" action="/connaissance/analyse-tout" class="btn-group" data-busy="Lancement…" onsubmit="return confirm('Lancer l’analyse de tous les clients ? Compter environ 2 min par client et quelques dizaines de centimes d’API par client.')"><select name="months"><option value="12">12 mois</option><option value="6">6 mois</option><option value="3">3 mois</option></select><select name="only_missing"><option value="0">tous les clients</option><option value="1">clients sans historique</option></select><button class="btn primary">${icon('sparkles')}Tout analyser</button></form>` : ''}<a class="btn" href="/connaissance/export.md">${icon('download')}Export Obsidian (.md)</a>`)}
+${jobsPanel(jobs)}
+<div class="kpis five">${kpi('clients', clients.length, 'clients')}${kpi('chart', `${withHist}/${clients.length}`, 'historiques analysés', withHist < clients.length ? 'jaune' : 'vert')}
+${kpi('book', totalL, 'apprentissages')}${kpi('team', agency.length, 'règles agence', 'bleu')}${kpi('file', `${clients.length ? Math.round(clients.reduce((a, c) => a + c.completion, 0) / clients.length) : 0} %`, 'fiches remplies (moy.)')}</div>
+<div class="grid kg"><section class="panel flush graph-panel"><div class="panel-head pad"><h2>${icon('brain')}Carte de la mémoire</h2><div class="legend"><i class="sw" style="background:#6366f1"></i>agence <i class="sw" style="background:#0ea5e9"></i>client <i class="sw" style="background:#22c55e"></i>aime <i class="sw" style="background:#ef4444"></i>n’aime pas <i class="sw" style="background:#a855f7"></i>règle <i class="sw" style="background:#f59e0b"></i>réseau</div></div>
+<svg id="kg" viewBox="0 0 1000 680" preserveAspectRatio="xMidYMid meet"></svg><p class="muted small pad-x">Cliquez sur un client pour voir ce que l’IA en sait. Glissez les points pour réorganiser.</p></section>
+<section class="panel kg-detail" id="kg-detail"></section></div>
+<section class="panel flush"><div class="panel-head pad"><h2>Couverture par client</h2><div class="filter">${icon('search')}<input data-filter="#kg-table tbody tr" placeholder="Filtrer…"></div></div><div class="table-wrap"><table class="data" id="kg-table"><thead><tr><th>Client</th><th>Fiche</th><th>Historique</th><th class="num">Aime</th><th class="num">N’aime pas</th><th class="num">Règles</th><th class="num">Retours</th><th>Réseaux</th></tr></thead><tbody>
+${clients.map((c) => `<tr data-href="/clients/${encodeURIComponent(c.id)}?tab=apprentissages"><td><span class="who">${avatar(c.label, 'xs')}<b>${esc(c.label)}</b></span></td><td><div class="progress sm"><span class="${c.completion < 40 ? 'low' : c.completion < 80 ? 'mid' : 'high'}" style="width:${c.completion}%"></span></div><small class="muted">${c.completion} %</small></td>
+<td>${c.historique ? `<span class="chip vert sm">${c.historique.mois} mois · ${esc(c.historique.fiabilite || '')}</span>` : '<span class="chip gris sm">à lancer</span>'}</td><td class="num">${c.aime.length}</td><td class="num">${c.aime_pas.length}</td><td class="num">${c.regles.length}</td><td class="num">${c.retours}</td>
+<td>${Object.keys(c.reseaux).map((n) => `<span class="net net-${esc(n)}">${esc(n)}</span>`).join('')}</td></tr>`).join('')}</tbody></table></div></section>
+<script id="kg-data" type="application/json">${data}</script>
+<script>
+document.addEventListener('DOMContentLoaded',function(){
+const D=JSON.parse(document.getElementById('kg-data').textContent);const svg=document.getElementById('kg');const NS='http://www.w3.org/2000/svg';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const N=[],L=[],idx={};const add=(id,label,type,r,color,ref)=>{idx[id]=N.length;N.push({id,label,type,r,color,ref,x:500+Math.random()*200-100,y:340+Math.random()*200-100,vx:0,vy:0});};
+add('agence','Hehocom','agence',22,'#6366f1');
+Object.keys(D.networks).forEach(n=>add('net:'+n,n,'reseau',9+Math.min(8,Math.log2(1+D.networks[n])),'#f59e0b'));
+D.clients.forEach(c=>{add(c.id,c.label,'client',8+Math.min(10,c.apprentissages+c.aime.length/2),'#0ea5e9',c);L.push([ 'agence',c.id,1]);
+ Object.keys(c.reseaux).forEach(n=>L.push([c.id,'net:'+n,.4]));
+ c.aime.slice(0,4).forEach((t,i)=>{const id=c.id+':a'+i;add(id,t,'aime',4,'#22c55e');L.push([c.id,id,.6]);});
+ c.aime_pas.slice(0,4).forEach((t,i)=>{const id=c.id+':p'+i;add(id,t,'aime_pas',4,'#ef4444');L.push([c.id,id,.6]);});
+ c.regles.slice(0,3).forEach((t,i)=>{const id=c.id+':r'+i;add(id,t,'regle',4,'#a855f7');L.push([c.id,id,.6]);});});
+D.agency.slice(0,8).forEach((a,i)=>{const id='ag'+i;add(id,a.text,'regle',5,'#a855f7');L.push(['agence',id,.8]);});
+const links=L.map(([a,b,w])=>({s:N[idx[a]],t:N[idx[b]],w}));
+// simulation
+for(let k=0;k<420;k++){const al=1-k/420;
+ for(let i=0;i<N.length;i++)for(let j=i+1;j<N.length;j++){const a=N[i],b=N[j];let dx=a.x-b.x,dy=a.y-b.y,d2=dx*dx+dy*dy+.01;if(d2>90000)continue;const f=(a.r+b.r>20?900:260)/d2*al;dx*=f;dy*=f;a.vx+=dx;a.vy+=dy;b.vx-=dx;b.vy-=dy;}
+ links.forEach(l=>{const dx=l.t.x-l.s.x,dy=l.t.y-l.s.y,d=Math.sqrt(dx*dx+dy*dy)||1,want=l.t.type==='client'||l.s.type==='client'&&l.t.type==='reseau'?150:45,f=(d-want)/d*.05*l.w*al;l.s.vx+=dx*f;l.s.vy+=dy*f;l.t.vx-=dx*f;l.t.vy-=dy*f;});
+ N.forEach(n=>{n.vx+=(500-n.x)*.004*al;n.vy+=(340-n.y)*.004*al;n.x+=n.vx;n.y+=n.vy;n.vx*=.55;n.vy*=.55;n.x=Math.max(20,Math.min(980,n.x));n.y=Math.max(20,Math.min(660,n.y));});}
+const gL=document.createElementNS(NS,'g'),gN=document.createElementNS(NS,'g');svg.append(gL,gN);
+const lineEls=links.map(l=>{const e=document.createElementNS(NS,'line');e.setAttribute('class','kg-link');gL.append(e);return e;});
+const nodeEls=N.map(n=>{const g=document.createElementNS(NS,'g');g.setAttribute('class','kg-node kg-'+n.type);const c=document.createElementNS(NS,'circle');c.setAttribute('r',n.r);c.setAttribute('fill',n.color);g.append(c);
+ if(['agence','client','reseau'].includes(n.type)){const t=document.createElementNS(NS,'text');t.textContent=n.label.length>22?n.label.slice(0,21)+'…':n.label;t.setAttribute('dy',n.r+12);g.append(t);}
+ const ti=document.createElementNS(NS,'title');ti.textContent=n.label;g.append(ti);gN.append(g);
+ let drag=false;g.addEventListener('pointerdown',e=>{drag=true;g.setPointerCapture(e.pointerId);});
+ g.addEventListener('pointermove',e=>{if(!drag)return;const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;const q=p.matrixTransform(svg.getScreenCTM().inverse());n.x=q.x;n.y=q.y;draw();});
+ g.addEventListener('pointerup',()=>{drag=false;});
+ g.addEventListener('click',()=>{if(n.type==='client')show(n.ref);else if(n.type==='agence')showAgency();});
+ g.addEventListener('mouseenter',()=>hl(n));g.addEventListener('mouseleave',()=>hl(null));return g;});
+function draw(){links.forEach((l,i)=>{const e=lineEls[i];e.setAttribute('x1',l.s.x);e.setAttribute('y1',l.s.y);e.setAttribute('x2',l.t.x);e.setAttribute('y2',l.t.y);});N.forEach((n,i)=>nodeEls[i].setAttribute('transform','translate('+n.x+','+n.y+')'));}
+function hl(n){const near=new Set();if(n){near.add(n);links.forEach(l=>{if(l.s===n)near.add(l.t);if(l.t===n)near.add(l.s);});}
+ N.forEach((m,i)=>nodeEls[i].classList.toggle('dim',!!n&&!near.has(m)));links.forEach((l,i)=>lineEls[i].classList.toggle('on',!!n&&(l.s===n||l.t===n)));}
+draw();
+const det=document.getElementById('kg-detail');const list=(a,cls)=>a.length?'<ul class="kg-list '+cls+'">'+a.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'<p class="muted small">Rien encore.</p>';
+function show(c){det.innerHTML='<div class="panel-head"><h2>'+esc(c.label)+'</h2><a class="link" href="/clients/'+encodeURIComponent(c.id)+'?tab=apprentissages">Ouvrir</a></div>'+
+ '<div class="chips">'+'<span class="chip">fiche '+c.completion+' %</span><span class="chip">'+c.apprentissages+' apprentissage(s)</span><span class="chip">'+c.retours+' retour(s), '+c.refus+' refus</span>'+(c.historique?'<span class="chip vert">historique '+c.historique.mois+' mois</span>':'<span class="chip jaune">historique à analyser</span>')+'</div>'+
+ (c.synthese?'<p class="lead mt">'+esc(c.synthese)+'</p>':'')+'<h3>👍 Aime</h3>'+list(c.aime,'ok')+'<h3>👎 N’aime pas</h3>'+list(c.aime_pas,'ko')+'<h3>Règles</h3>'+list(c.regles,'rule')+
+ (c.par_reseau.length?'<h3>Par réseau</h3>'+c.par_reseau.map(r=>'<div class="sub-card mb"><b>'+esc(r.reseau)+'</b> <span class="muted small">'+r.posts+' posts · eng. moyen '+Math.round(r.engagement_moyen)+'</span><p class="small">✓ '+esc(r.ce_qui_marche)+'</p><p class="small">✗ '+esc(r.ce_qui_marche_pas)+'</p></div>').join(''):'')+
+ (Object.keys(c.fiche).length?'<h3>Fiche</h3>'+Object.entries(c.fiche).map(([k,v])=>'<p class="small"><b>'+esc(k)+'</b> : '+esc(v)+'</p>').join(''):'');}
+function showAgency(){det.innerHTML=document.getElementById('agency-tpl').innerHTML;}
+showAgency();
+});
+</script>
+<template id="agency-tpl"><div class="panel-head"><h2>${icon('team')}Mémoire générale de l’agence</h2></div>
+<p class="muted small">Règles valables pour tous les clients. Elles sont envoyées à l’IA à chaque contrôle.</p>
+<ul class="journal">${agency.map((a) => `<li><span class="badge ${KIND[a.kind][1]}"><i></i>${KIND[a.kind][0]}</span><div class="grow">${esc(a.text)}${a.why ? `<small>${esc(a.why)}</small>` : ''}</div><form method="post" action="/connaissance/agence/${a.id}/archive"><button class="icon-btn sm" title="Archiver">${icon('x')}</button></form></li>`).join('') || '<li class="muted small">Aucune règle pour l’instant.</li>'}</ul>
+<form method="post" action="/connaissance/agence" class="stack mt"><select name="kind"><option value="regle">Règle</option><option value="info">Info</option></select><input name="text" required placeholder="Ex. : jamais plus de 3 hashtags sur LinkedIn"><button class="btn primary sm">${icon('plus')}Ajouter une règle agence</button></form></template>`, flash, 'knowledge');
 }

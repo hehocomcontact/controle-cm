@@ -10,7 +10,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS jobs (
 db.prepare("UPDATE jobs SET status = 'error', error = 'Interrompue par un redémarrage du serveur, relancez-la.', finished_at = ? WHERE status = 'running'").run(now());
 
 /** Durée par défaut (secondes, par unité) tant qu'on n'a pas d'historique. */
-const DEFAULT_SECONDS = { analyze: 50, analyze_batch: 50, sync: 8, research: 150, history: 120, lynx: 90, retouch: 90 };
+const DEFAULT_SECONDS = { analyze: 50, analyze_batch: 50, sync: 8, research: 150, history: 120, lynx: 90, retouch: 90, history_all: 200 };
 
 /** Durée moyenne observée par unité pour ce type de tâche (10 dernières réussies). */
 function secondsPerUnit(kind) {
