@@ -18,6 +18,7 @@ const check = (r) => {
 
 export const FORMATS = ['post', 'carrousel', 'reel', 'story', 'video', 'article'];
 export const OBJECTIFS = ['notoriete', 'engagement', 'conversion', 'communaute', 'recrutement'];
+export const TYPES_CONTENU = ['promo', 'coulisses', 'preuve_sociale', 'engagement', 'information', 'inspiration'];
 
 const PLAN_SCHEMA = {
   type: 'object', additionalProperties: false,
@@ -29,7 +30,7 @@ const PLAN_SCHEMA = {
     temps_forts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['date', 'evenement', 'idee'],
       properties: { date: { type: 'string', description: 'YYYY-MM-DD' }, evenement: { type: 'string' }, idee: { type: 'string' } } } },
     posts: { type: 'array', items: { type: 'object', additionalProperties: false,
-      required: ['date', 'heure', 'reseau', 'format', 'pilier', 'objectif', 'titre', 'texte', 'brief_visuel', 'pourquoi'],
+      required: ['date', 'heure', 'reseau', 'format', 'pilier', 'objectif', 'type_contenu', 'titre', 'texte', 'brief_visuel', 'pourquoi'],
       properties: {
         date: { type: 'string', description: 'YYYY-MM-DD, dans le mois demandé' },
         heure: { type: 'string', description: 'HH:MM, créneau qui marche le mieux pour ce réseau et ce client' },
@@ -37,6 +38,7 @@ const PLAN_SCHEMA = {
         format: { type: 'string', enum: FORMATS },
         pilier: { type: 'string' },
         objectif: { type: 'string', enum: OBJECTIFS },
+        type_contenu: { type: 'string', enum: TYPES_CONTENU, description: 'promo (offre, produit, prix), coulisses (équipe, fabrication), preuve_sociale (avis, clients, chiffres), engagement (question, jeu, sondage), information (actualité, conseil), inspiration (ambiance, lifestyle)' },
         titre: { type: 'string', description: 'Idée en 6 mots max' },
         texte: { type: 'string', description: 'Légende prête à publier, au ton du client, avec emojis et hashtags si le client en utilise' },
         brief_visuel: { type: 'string', description: 'Ce que le visuel doit montrer : sujet, cadrage, lumière, texte incrusté éventuel, à éviter' },
@@ -50,6 +52,7 @@ const SYSTEM = `Tu es le meilleur community manager de France, stratège social 
 Principes :
 - Tu t'appuies sur ce qui a réellement marché pour ce client (historique, goûts appris, retours client) et tu évites ce qui a été refusé ou a sous-performé.
 - Mix de piliers et de formats adapté à chaque réseau (reels et carrousels sur Instagram, posts plus longs sur LinkedIn, etc.). Varie les sujets : pas deux posts identiques d'affilée.
+- Mix de contenus équilibré : au plus 30 % de promo, au moins un post coulisses et un post preuve sociale dans le mois, de l'engagement chaque semaine.
 - Tu exploites les temps forts du mois (fêtes, saisons, événements du secteur ou de la ville) quand ils servent la marque.
 - Chaque légende est prête à publier, au ton du client (tutoiement/vouvoiement, emojis, hashtags comme dans la fiche), sans faute, avec un appel à l'action quand c'est pertinent. Rien d'inventé sur les offres ou les prix : si une info manque, écris [à compléter].
 - Tu ne programmes rien sur des dates où un post existe déjà pour le même réseau, sauf si le rythme le demande.
@@ -125,7 +128,7 @@ async function demoPlan({ month, networks, perWeek, step }) {
     const [titre, pilier, format, objectif] = ideas[i % ideas.length];
     const d = Math.min(days, 1 + Math.round(i * days / n));
     return { id: i + 1, statut: 'propose', date: `${month}-${String(d).padStart(2, '0')}`, heure: i % 2 ? '18:30' : '11:45', reseau: networks[i % networks.length],
-      format, pilier, objectif, titre, texte: `${titre} ✨ Un exemple de légende générée en mode démo. Dites-nous en commentaire ce que vous en pensez ! #demo`,
+      format, pilier, objectif, type_contenu: ['promo', 'coulisses', 'engagement', 'preuve_sociale', 'inspiration'][i % 5], titre, texte: `${titre} ✨ Un exemple de légende générée en mode démo. Dites-nous en commentaire ce que vous en pensez ! #demo`,
       brief_visuel: 'Photo lumineuse, lumière naturelle, sujet centré, pas de texte incrusté.', pourquoi: 'Mode démo : pilier qui marche dans l’historique.' };
   });
   step('redaction', 'done', `${posts.length} post(s) proposés`);

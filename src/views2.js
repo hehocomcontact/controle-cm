@@ -20,6 +20,21 @@ export function verifBox(v, applyBtn = '') {
 ${f.length ? `<ul>${f.map((x) => `<li><s>${esc(x.avant)}</s> → <b>${esc(x.apres)}</b></li>`).join('')}</ul>` : ''}${r.length ? `<ul class="muted">${r.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}${f.length ? applyBtn : ''}</div>`;
 }
 
+// Mix de contenus d'un planning : répartition par type et alertes (trop de promo, pas de coulisses ni de preuve sociale).
+const MIX = { promo: ['Promo', '#ef4444'], coulisses: ['Coulisses', '#8b5cf6'], preuve_sociale: ['Preuve sociale', '#10b981'], engagement: ['Engagement', '#3b82f6'], information: ['Information', '#64748b'], inspiration: ['Inspiration', '#f59e0b'] };
+function mixPanel(posts) {
+  const list = posts.filter((p) => p.statut !== 'ecarte');
+  const typed = list.filter((p) => MIX[p.type_contenu]);
+  if (!typed.length) return '';
+  const n = (k) => typed.filter((p) => p.type_contenu === k).length;
+  const pct = (k) => Math.round((n(k) / typed.length) * 100);
+  const warn = [pct('promo') > 40 && `${pct('promo')} % de promo : c'est trop, visez 30 % au plus.`, !n('coulisses') && 'Aucun post coulisses.', !n('preuve_sociale') && 'Aucune preuve sociale (avis, clients, chiffres).', !n('engagement') && 'Aucun post d’engagement (question, sondage, jeu).'].filter(Boolean);
+  return `<section class="panel"><div class="panel-head"><h2>${icon('chart')}Mix de contenus</h2>${warn.length ? `<span class="badge jaune"><i></i>À rééquilibrer</span>` : `<span class="badge vert"><i></i>Équilibré</span>`}</div>
+<div class="mix-bar">${Object.keys(MIX).filter(n).map((k) => `<span style="width:${pct(k)}%;background:${MIX[k][1]}" title="${MIX[k][0]} : ${n(k)}"></span>`).join('')}</div>
+<div class="mix-legend">${Object.keys(MIX).map((k) => `<span class="${n(k) ? '' : 'muted'}"><i style="background:${MIX[k][1]}"></i>${MIX[k][0]} <b>${pct(k)} %</b></span>`).join('')}</div>
+${warn.length ? `<ul class="checks warn">${warn.map((w) => `<li>${icon('alert')}${esc(w)}</li>`).join('')}</ul>` : ''}</section>`;
+}
+
 // Onglet Contrôle : liste unique triée par priorité, filtres simples par type.
 const CTRL = { faute: ['Fautes', 'Faute', 'rouge'], image: ['Images', 'Image', 'violet'], texte: ['Textes', 'Texte', 'bleu'], client: ['Retours client', 'Client', 'jaune'], non: ['Non contrôlés', 'Non contrôlé', 'gris'] };
 const LEVEL = { urgent: ['Urgent', 'rouge'], haute: ['Haute', 'jaune'], normale: ['Normale', 'gris'] };
@@ -114,6 +129,7 @@ ${jobsPanel(jobs)}
 <section class="panel"><div class="panel-head"><h2>${icon('calendar')}Temps forts</h2></div>
 <ul class="mini-list plain">${d.temps_forts.map((t) => `<li><span class="date-chip">${esc(t.date.slice(8, 10))}/${esc(t.date.slice(5, 7))}</span><span class="grow"><b>${esc(t.evenement)}</b><small>${esc(t.idee)}</small></span></li>`).join('') || '<li class="muted">—</li>'}</ul>
 ${d.idees_bonus?.length ? `<h3>Idées en réserve</h3><ul class="checks">${d.idees_bonus.map((x) => `<li>${icon('sparkles')}${esc(x)}</li>`).join('')}</ul>` : ''}</section></div>
+${mixPanel(d.posts)}
 <section class="panel"><div class="panel-head"><h2>Calendrier</h2><div class="legend">${Object.entries(ED_STATUS).map(([, [l, c]]) => `<span class="badge ${c}"><i></i>${l}</span>`).join('')}</div></div>
 <div class="month-grid"><div class="mg-head">${['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'].map((x) => `<span>${x}</span>`).join('')}</div>
 <div class="mg-body">${cells.map((n) => (n ? `<div class="mg-day"><b>${n}</b>${(byDay[n] || []).map((p) => `<a href="#idee-${p.id}" class="mg-item st-${p.statut}"><span>${esc(p.heure)}</span> ${esc(p.reseau.slice(0, 2).toUpperCase())} · ${esc(p.titre)}</a>`).join('')}</div>` : '<div class="mg-day off"></div>')).join('')}</div></div></section>
@@ -129,7 +145,7 @@ function ideaCard(plan, p) {
   const base = `/editorial/${plan.id}/items/${p.id}`;
   return `<article class="idea st-${p.statut}" id="idee-${p.id}">
 <div class="idea-head">${p.statut !== 'envoye' && p.statut !== 'ecarte' ? `<input type="checkbox" name="ids" value="${p.id}" form="send-form" ${p.statut === 'garde' ? 'checked' : ''}>` : ''}
-<span class="date-chip">${esc(p.date.slice(8, 10))}/${esc(p.date.slice(5, 7))} · ${esc(p.heure)}</span>${NET(p.reseau)}<span class="chip">${esc(p.format)}</span><span class="chip violet">${esc(OBJ[p.objectif] || p.objectif)}</span><span class="chip">${esc(p.pilier)}</span>
+<span class="date-chip">${esc(p.date.slice(8, 10))}/${esc(p.date.slice(5, 7))} · ${esc(p.heure)}</span>${NET(p.reseau)}<span class="chip">${esc(p.format)}</span><span class="chip violet">${esc(OBJ[p.objectif] || p.objectif)}</span><span class="chip">${esc(p.pilier)}</span>${MIX[p.type_contenu] ? `<span class="chip"><i class="dot" style="background:${MIX[p.type_contenu][1]}"></i>${MIX[p.type_contenu][0]}</span>` : ''}
 <span class="badge ${c}"><i></i>${l}</span></div>
 <h3>${esc(p.titre)}</h3>
 <form method="post" action="${base}" class="idea-form">

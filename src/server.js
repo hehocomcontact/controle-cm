@@ -913,10 +913,34 @@ const SEASONS = [['01-01', 'Nouvel An'], ['01-06', 'Épiphanie (galette)'], ['01
   ['03-08', 'Journée des droits des femmes'], ['03-20', 'Printemps'], ['04-01', 'Poisson d’avril'], ['05-01', 'Fête du travail'], ['05-31', 'Fête des mères (fin mai)'],
   ['06-21', 'Fête de la musique'], ['06-24', 'Soldes d’été'], ['07-14', 'Fête nationale'], ['09-01', 'Rentrée'], ['10-31', 'Halloween'],
   ['11-27', 'Black Friday'], ['12-01', 'Début des fêtes de fin d’année'], ['12-24', 'Réveillon de Noël'], ['12-25', 'Noël'], ['12-31', 'Réveillon du Nouvel An']];
+// Temps forts propres à un secteur (dates indicatives), détectés d'après la fiche client (identité) et le nom du client.
+const SECTORS = {
+  restauration: { label: 'Restauration', re: /restau|bistro|brasserie|cuisine|kitchen|traiteur|pizz|gastronom|\bbar\b|café|boulang|pâtiss/i,
+    events: [['01-06', 'Galette des rois'], ['02-14', 'Menu de la Saint-Valentin'], ['03-15', 'Carte de printemps'], ['05-20', 'Fête des mères : réservations'], ['06-01', 'Ouverture de la terrasse'], ['09-20', 'Fête de la gastronomie'], ['11-19', 'Beaujolais nouveau'], ['12-01', 'Menus de fêtes et réservations']] },
+  hotellerie: { label: 'Hôtellerie', re: /h[ôo]tel|\bspa\b|resort|camping|g[îi]te|chambres? d.h[ôo]tes|baïa|beach/i,
+    events: [['01-20', 'Escapades de la Saint-Valentin'], ['03-10', 'Réservations des vacances de Pâques'], ['04-10', 'Ponts de mai'], ['05-15', 'Réservations de l’été'], ['09-25', 'Week-ends d’automne'], ['11-10', 'Coffrets cadeaux de Noël']] },
+  sport: { label: 'Sport et bien-être', re: /fitness|sport|coach|golf|yoga|crossfit|pilates|salle de|gym/i,
+    events: [['01-02', 'Bonnes résolutions : reprise du sport'], ['03-15', 'Objectif été'], ['04-01', 'Reprise de la saison'], ['08-25', 'Rentrée sportive : inscriptions'], ['11-20', 'Offres abonnements de fin d’année']] },
+  immobilier: { label: 'Immobilier', re: /immobili|agence immo|promoteur|notaire|logement/i,
+    events: [['01-15', 'Bilan du marché de l’année'], ['03-01', 'Printemps des ventes'], ['08-25', 'Rentrée : locations étudiantes'], ['10-01', 'Dernier trimestre : projets avant l’hiver']] },
+  commerce: { label: 'Commerce et mode', re: /boutique|shop|magasin|mode|prêt-à-porter|cosmét|coiff|beauté|bijou|concept store|bâton/i,
+    events: [['02-05', 'Idées cadeaux Saint-Valentin'], ['05-15', 'Idées cadeaux fête des mères'], ['06-05', 'Idées cadeaux fête des pères'], ['11-20', 'Préparer le Black Friday'], ['12-01', 'Idées cadeaux de Noël']] },
+  vin: { label: 'Vins et spiritueux', re: /\bvins?\b|vignob|domaine|château|cave|spiritueux|caviste/i,
+    events: [['08-25', 'Vendanges'], ['09-25', 'Foires aux vins'], ['11-19', 'Beaujolais nouveau'], ['12-05', 'Accords mets-vins des fêtes']] },
+  artisans: { label: 'Artisans et énergie', re: /électri|plomb|artisan|bâtiment|rénovation|énergie|chauffag|menuis|elec/i,
+    events: [['01-10', 'Aides à la rénovation de l’année'], ['03-01', 'Travaux de printemps'], ['10-01', 'Préparer l’hiver : chauffage et isolation']] },
+  sante: { label: 'Santé', re: /audition|optique|opticien|santé|pharmac|dentaire|kiné|médical/i,
+    events: [['03-03', 'Journée mondiale de l’audition'], ['10-09', 'Journée mondiale de la vue'], ['11-01', 'Mois sans tabac']] },
+};
+function sectorsOf(brand) {
+  const txt = `${brand.label} ${getProfile(brand.blog_id).identite || ''}`;
+  return Object.entries(SECTORS).filter(([, s]) => s.re.test(txt)).map(([k]) => k);
+}
 function upcomingSeasons(days = 21) {
   const out = []; const t = new Date(); t.setHours(0, 0, 0, 0);
   for (let i = 0; i <= days; i++) { const d = new Date(t.getTime() + i * 864e5); const k = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    for (const [md, label] of SEASONS) if (md === k) out.push({ date: d, days: i, label }); }
+    for (const [md, label] of SEASONS) if (md === k) out.push({ date: d, days: i, label, sector: null });
+    for (const [sk, sec] of Object.entries(SECTORS)) for (const [md, label] of sec.events) if (md === k) out.push({ date: d, days: i, label, sector: sk, sectorLabel: sec.label }); }
   return out;
 }
 
@@ -945,12 +969,12 @@ function computeAlerts(user) {
   const planned = new Set(q('AND p.publication_date < ?', h(24 * 7)).map((r) => r.blog_id));
   const idle = active.filter((c) => !planned.has(c.blog_id));
   if (idle.length) out.push({ level: 'moyenne', title: `${idle.length} client(s) sans aucun post prévu les 7 prochains jours`, detail: idle.slice(0, 5).map((c) => c.label).join(', '), href: '/editorial', cta: 'Planifier' });
-  for (const s of upcomingSeasons(21)) {
+  for (const s of upcomingSeasons(42).filter((e) => e.sector || e.days <= 21)) {
     const day = s.date.toISOString().slice(0, 10);
     const covered = new Set(db.prepare(`SELECT DISTINCT blog_id FROM posts WHERE blog_id IN (${ph}) AND substr(publication_date,1,10) BETWEEN ? AND ?`)
       .all(...ids, new Date(s.date.getTime() - 2 * 864e5).toISOString().slice(0, 10), day).map((r) => r.blog_id));
-    const missing = active.filter((c) => !covered.has(c.blog_id)).length;
-    if (missing) out.push({ level: 'info', title: `${s.label} ${s.days === 0 ? "aujourd'hui" : `dans ${s.days} jour(s)`} · ${missing} client(s) n’ont rien prévu autour`, detail: 'Créez le post dédié en un clic depuis les temps forts (visuel ou vidéo IA si besoin).', href: '/temps-forts', cta: 'Créer le post' });
+    const missing = active.filter((c) => !covered.has(c.blog_id) && (!s.sector || sectorsOf(c).includes(s.sector))).length;
+    if (missing) out.push({ level: 'info', title: `${s.label}${s.sector ? ` (${s.sectorLabel})` : ''} ${s.days === 0 ? "aujourd'hui" : `dans ${s.days} jour(s)`} · ${missing} client(s) n’ont rien prévu autour`, detail: 'Créez le post dédié en un clic depuis les temps forts (visuel ou vidéo IA si besoin).', href: '/temps-forts', cta: 'Créer le post' });
   }
   return out;
 }
@@ -1499,8 +1523,9 @@ app.get('/temps-forts', auth, (req, res) => {
     const covered = new Set(ids.length ? db.prepare(`SELECT DISTINCT blog_id FROM posts WHERE blog_id IN (${ph}) AND substr(publication_date,1,10) BETWEEN ? AND ?`)
       .all(...ids, new Date(e.date.getTime() - 3 * 864e5).toISOString().slice(0, 10), day).map((r) => r.blog_id) : []);
     return { ...e, date: day, dateLabel: e.date.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }),
-      missing: activeBrands.filter((b) => !covered.has(b.blog_id)), covered: activeBrands.filter((b) => covered.has(b.blog_id)) };
-  });
+      missing: activeBrands.filter((b) => !covered.has(b.blog_id) && (!e.sector || sectorsOf(b).includes(e.sector))),
+      covered: activeBrands.filter((b) => covered.has(b.blog_id) && (!e.sector || sectorsOf(b).includes(e.sector))) };
+  }).filter((e) => !e.sector || e.missing.length || e.covered.length);
   res.send(seasonsPage({ user: req.user, events, brands, flash: res.locals.flash, jobs: recentJobs({ blogIds: ids, kinds: ['seasons'] }) }));
 });
 app.post('/temps-forts/creer', auth, (req, res) => {

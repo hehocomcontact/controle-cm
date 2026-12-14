@@ -93,9 +93,9 @@ ${mock(r.reseau, brand, main, r.texte, r.format)}
 // Temps forts
 // ---------------------------------------------------------------------------
 export function seasonsPage({ user, events, brands, flash, jobs }) {
-  return layout('Temps forts', user, `${pageHead('Temps forts', 'Fêtes, saisons et événements à venir. Pour chaque client, voyez s’il a déjà un post prévu et créez-le en un clic (visuel ou vidéo IA si besoin).')}
+  return layout('Temps forts', user, `${pageHead('Temps forts', 'Fêtes, saisons et dates clés de chaque secteur (restauration, hôtellerie, sport…) sur 60 jours. Pour chaque client, voyez s’il a déjà un post prévu et créez-le en un clic (visuel ou vidéo IA si besoin).')}
 ${jobsPanel(jobs)}
-${events.map((e) => `<section class="panel"><div class="panel-head"><h2>${icon('calendar')}${esc(e.label)}</h2><span class="date-chip">${esc(e.dateLabel)}</span><span class="muted small">${e.days === 0 ? "aujourd'hui" : `dans ${e.days} jour(s)`} · ${e.missing.length} client(s) sans post autour</span></div>
+${events.map((e) => `<section class="panel"><div class="panel-head"><h2>${icon('calendar')}${esc(e.label)}${e.sector ? ` <span class="chip violet">${esc(e.sectorLabel)}</span>` : ''}</h2><span class="date-chip">${esc(e.dateLabel)}</span><span class="muted small">${e.days === 0 ? "aujourd'hui" : `dans ${e.days} jour(s)`} · ${e.missing.length} client(s) sans post autour</span></div>
 ${e.missing.length ? `<form method="post" action="/temps-forts/creer" data-busy="Lancement…" onsubmit="return confirm('Préparer un post « ${esc(e.label)} » pour les clients cochés ? (1 proposition par client, visuel IA si aucun média)')">
 <input type="hidden" name="theme" value="${esc(e.label)}"><input type="hidden" name="date" value="${esc(e.date)}">
 <div class="season-grid">${e.missing.map((b) => `<label class="season-c"><input type="checkbox" name="ids" value="${esc(b.blog_id)}">${avatar(b.label, 'xs')}<span>${esc(b.label)}</span></label>`).join('')}</div>
