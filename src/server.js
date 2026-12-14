@@ -10,7 +10,7 @@ import { db, now } from './db.js';
 import { updateScheduledPost, createDraftPost, fetchComments, COMMENT_NETWORKS } from './metricool.js';
 import { LIB_DIR, storeFile, videoThumb, fileFromUrl, downloadToLibrary, kindOf, isAllowed, describeAsset, proposePosts, generateImage, generateVideo, suggestReplies } from './studio.js';
 import { mediaBody, studioListPage, studioPage, seasonsPage, commentsPage, commentsList } from './views3.js';
-import { generateEditorial, regenerateItem, reviewFeed } from './editorial.js';
+import { generateEditorial, regenerateItem, reviewFeed , checkTexts, applyFixes } from './editorial.js';
 import { generateStrategy, generateReport, periodStats } from './strategy.js';
 import { CRITERIA } from './criteria.js';
 import { controlPage, qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel } from './views2.js';
@@ -998,6 +998,27 @@ app.get('/editorial/:id', auth, planGuard, (req, res) => {
   res.send(editorialPage({ user: req.user, plan: req.plan, brand: getBrand(req.plan.blog_id), jobs: recentJobs({ kinds: ['editorial_item', 'editorial_send'] }).filter((j) => j.post_id === `plan-${req.plan.id}`), flash: res.locals.flash }));
 });
 
+// « Vérifier les textes » : fautes et remarques sur chaque idée (planning) ou chaque réseau (studio), avant l'envoi dans Metricool.
+async function verifyInChunks(brand, texts, job) {
+  const out = [];
+  for (let k = 0; k < texts.length; k += 15) {
+    job.start(0, `${Math.min(k + 15, texts.length)}/${texts.length} texte(s)`);
+    out.push(...await checkTexts({ brand, profile: getProfile(brand.blog_id), texts: texts.slice(k, k + 15) }));
+  }
+  job.done(0, `${out.filter((v) => !v.ok || v.fautes.length).length} texte(s) à reprendre`);
+  return Object.fromEntries(out.map((v) => [v.ref, { ok: v.ok, fautes: v.fautes, remarques: v.remarques, at: now() }]));
+}
+app.post('/editorial/:id/verifier', auth, planGuard, (req, res) => {
+  const plan = req.plan; const brand = getBrand(plan.blog_id);
+  const texts = plan.data.posts.filter((p) => !['envoye', 'ecarte'].includes(p.statut) && String(p.texte || '').trim()).map((p) => ({ ref: String(p.id), texte: p.texte, reseau: p.reseau }));
+  if (!texts.length) { flash(req, 'Aucun texte à vérifier.'); return res.redirect(`/editorial/${plan.id}`); }
+  const jid = startJob({ kind: 'editorial_check', label: `Vérification des textes · ${brand.label}`, blogId: plan.blog_id, postId: `plan-${plan.id}`, userId: req.user.id, steps: ['Relecture par l’IA'] }, async (job) => {
+    const res2 = await verifyInChunks(brand, texts, job);
+    const fresh = getPlan(plan.id); for (const p of fresh.data.posts) if (res2[String(p.id)]) p.verif = res2[String(p.id)];
+    savePlan(fresh); return { redirect: `/editorial/${plan.id}` };
+  });
+  res.redirect(`/editorial/${plan.id}?job=${jid}`);
+});
 app.post('/editorial/:id/items/:item', auth, planGuard, async (req, res) => {
   const plan = req.plan; const item = plan.data.posts.find((p) => p.id === Number(req.params.item));
   if (!item) return res.status(404).send('Idée introuvable');
@@ -1009,6 +1030,7 @@ app.post('/editorial/:id/items/:item', auth, planGuard, async (req, res) => {
     if (b.texte != null) item.texte = String(b.texte).slice(0, 5000);
     if (b.brief_visuel != null) item.brief_visuel = String(b.brief_visuel).slice(0, 2000);
   }
+  if (b.action === 'appliquer' && item.statut !== 'envoye') { item.texte = applyFixes(item.texte, item.verif?.fautes); item.verif = { ...item.verif, ok: true, fautes: [] }; }
   if (['garde', 'ecarte'].includes(b.action) && item.statut !== 'envoye') item.statut = b.action;
   if (b.action === 'save' && item.statut === 'ecarte') item.statut = 'propose';
   savePlan(plan);
@@ -1023,7 +1045,7 @@ app.post('/editorial/:id/items/:item', auth, planGuard, async (req, res) => {
     });
     return res.redirect(`/editorial/${plan.id}?job=${jid}#idee-${item.id}`);
   }
-  flash(req, b.action === 'garde' ? 'Idée retenue.' : b.action === 'ecarte' ? 'Idée écartée.' : 'Idée enregistrée.');
+  flash(req, b.action === 'garde' ? 'Idée retenue.' : b.action === 'ecarte' ? 'Idée écartée.' : b.action === 'appliquer' ? 'Corrections appliquées au texte.' : 'Idée enregistrée.');
   res.redirect(`/editorial/${plan.id}#idee-${item.id}`);
 });
 
@@ -1396,6 +1418,17 @@ app.get('/studio/:id', auth, sessionGuard, (req, res) => {
   const assets = ids.length ? db.prepare(`SELECT * FROM media_assets WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids).map(assetRow) : [];
   res.send(studioPage({ user: req.user, session: s, brand: getBrand(s.blog_id), assets, falReady: !!FAL_KEY, jobs: recentJobs({ kinds: ['studio_edit', 'studio_send'] }).filter((j) => j.post_id === `studio-${s.id}`), flash: res.locals.flash }));
 });
+app.post('/studio/:id/verifier', auth, sessionGuard, (req, res) => {
+  const s = req.sess; const brand = getBrand(s.blog_id);
+  const texts = s.data.propositions.flatMap((p, i) => p.reseaux.map((r, j) => ({ ref: `${i}-${j}`, texte: r.texte, reseau: r.reseau, statut: r.statut }))).filter((t) => t.statut !== 'envoye' && String(t.texte || '').trim());
+  if (!texts.length) { flash(req, 'Aucun texte à vérifier.'); return res.redirect(`/studio/${s.id}`); }
+  const jid = startJob({ kind: 'studio_check', label: `Vérification des textes · ${brand.label}`, blogId: s.blog_id, postId: `studio-${s.id}`, userId: req.user.id, steps: ['Relecture par l’IA'] }, async (job) => {
+    const res2 = await verifyInChunks(brand, texts, job);
+    const fresh = getSession(s.id); fresh.data.propositions.forEach((p, i) => p.reseaux.forEach((r, j) => { if (res2[`${i}-${j}`]) r.verif = res2[`${i}-${j}`]; }));
+    saveSession(fresh); return { redirect: `/studio/${s.id}` };
+  });
+  res.redirect(`/studio/${s.id}?job=${jid}`);
+});
 app.post('/studio/:id/props/:i/:action', auth, sessionGuard, async (req, res) => {
   const s = req.sess; const i = Number(req.params.i); const p = s.data.propositions[i]; const action = req.params.action;
   if (!p) return res.status(404).send('Proposition introuvable');
@@ -1405,6 +1438,8 @@ app.post('/studio/:id/props/:i/:action', auth, sessionGuard, async (req, res) =>
     p.reseaux.forEach((r, j) => { if (req.body[`texte_${j}`] != null && r.statut !== 'envoye') r.texte = String(req.body[`texte_${j}`]).slice(0, 5000); });
     if (/^\d{4}-\d{2}-\d{2}$/.test(req.body.date || '')) p.date_conseillee = req.body.date;
     saveSession(s);
+    const fx = /^fix_(\d+)$/.exec(req.body.only || '');
+    if (fx && p.reseaux[Number(fx[1])]) { const r = p.reseaux[Number(fx[1])]; r.texte = applyFixes(r.texte, r.verif?.fautes); r.verif = { ...r.verif, ok: true, fautes: [] }; saveSession(s); flash(req, 'Corrections appliquées au texte.'); return res.redirect(backUrl); }
     if (req.body.only === 'save') { flash(req, 'Textes enregistrés.'); return res.redirect(backUrl); }
     const nets = [].concat(req.body.nets || []).map(Number).filter((j) => p.reseaux[j] && p.reseaux[j].statut !== 'envoye');
     if (!nets.length) { flash(req, 'Cochez au moins un réseau.'); return res.redirect(backUrl); }

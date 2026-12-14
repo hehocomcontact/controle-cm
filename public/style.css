@@ -560,3 +560,6 @@ body.public{background:var(--bg)}
 .ctrl-text{font-size:13.5px;color:var(--ink)}.ctrl-fix{display:flex;gap:6px;align-items:flex-start;margin-top:4px;font-size:13px;color:var(--vert)}
 .ctrl-row{display:flex;align-items:flex-start;border-bottom:1px solid var(--line2)}.ctrl-row a{flex:1;min-width:0;border-bottom:0}
 .ctrl-act{display:flex;flex-direction:column;gap:6px;padding:12px 6px;align-items:stretch;min-width:120px}.ctrl-act form{margin:0}.ctrl-act .btn{width:100%;justify-content:center}
+.verif{border-radius:8px;padding:8px 10px;margin:6px 0;font-size:13px;display:flex;flex-direction:column;gap:4px}.verif ul{margin:0;padding-left:18px}.verif .btn{align-self:flex-start}
+.verif.ok{background:var(--vert-bg);color:var(--vert);flex-direction:row;align-items:center;gap:6px}.verif.ko{background:var(--rouge-bg);color:#7f1d1d}.verif.warn{background:var(--jaune-bg);color:#78350f}
+.verif s{color:var(--rouge)}

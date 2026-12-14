@@ -195,3 +195,38 @@ Charte et fiche : ${['identite', 'charte', 'regles_visuelles', 'interdits', 'ref
   check(r);
   return { ...r.parsed_output, images: n };
 }
+
+// ---------- Vérification des textes avant envoi (planning éditorial, studio) ----------
+const CHECK_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['textes'],
+  properties: { textes: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['ref', 'ok', 'fautes', 'remarques'],
+    properties: {
+      ref: { type: 'string', description: 'La référence reçue, recopiée telle quelle.' },
+      ok: { type: 'boolean', description: 'true si le texte peut partir tel quel.' },
+      fautes: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['avant', 'apres'],
+        properties: { avant: { type: 'string', description: 'Passage exact tel qu’il est écrit (copie conforme).' }, apres: { type: 'string', description: 'Passage corrigé.' } } } },
+      remarques: { type: 'array', items: { type: 'string' }, description: 'Ton, mentions obligatoires, hashtags, CTA : 0 à 3 remarques courtes.' },
+    } } } },
+};
+/** Vérifie une liste de textes [{ ref, texte, reseau }] : fautes (avant → après) et remarques de ton / mentions. */
+export async function checkTexts({ brand, profile, texts }) {
+  if (AI_DEMO) return texts.map((t) => {
+    const m = /\b(des ce soir|a découvrir)\b/i.exec(t.texte || '');
+    return { ref: t.ref, ok: !m, fautes: m ? [{ avant: m[0], apres: m[0].toLowerCase() === 'des ce soir' ? 'dès ce soir' : 'À découvrir' }] : [], remarques: [] };
+  });
+  const fiche = ['ton', 'mentions', 'interdits', 'dictionnaire'].map((k) => (profile?.[k] ? `- ${k} : ${profile[k]}` : '')).filter(Boolean).join('\n') || '(fiche vide)';
+  const r = await call({
+    model: MODEL, max_tokens: 12000,
+    system: "Tu es correcteur pour une agence de community management. Pour chaque texte : relève les fautes d'orthographe, de grammaire, d'accents et de typographie française (avec le passage exact « avant » et sa correction « après »), puis au plus 3 remarques courtes sur le ton, les mentions obligatoires et les hashtags au regard de la fiche client. Les mots du dictionnaire de marque ne sont jamais des fautes. Ne réécris pas le texte. En français.",
+    output_config: { effort: 'low', format: betaJSONSchemaOutputFormat(CHECK_SCHEMA) },
+    messages: [{ role: 'user', content: `CLIENT : ${brand.label}\nFICHE :\n${fiche}\n\nTEXTES :\n${texts.map((t) => `### ref=${t.ref} (${t.reseau || 'réseau ?'})\n${t.texte}`).join('\n\n')}` }],
+  }, true);
+  check(r);
+  return r.parsed_output.textes;
+}
+/** Applique les corrections « avant → après » à un texte (seulement les passages trouvés tels quels). */
+export function applyFixes(texte, fautes = []) {
+  let out = String(texte || '');
+  for (const f of fautes) if (f.avant && out.includes(f.avant)) out = out.split(f.avant).join(f.apres);
+  return out;
+}

@@ -1,3 +1,4 @@
+import { verifBox } from './views2.js';
 // Écrans v4 (suite) : médiathèque, studio de création, temps forts, commentaires.
 import { esc, icon, avatar, layout, pageHead, jobsPanel, when, empty } from './views.js';
 
@@ -65,7 +66,8 @@ export function studioPage({ user, session, brand, assets, jobs, falReady, flash
   const props = session.data.propositions;
   const byId = Object.fromEntries(assets.map((a) => [a.id, a]));
   return layout(`Studio ${brand.label}`, user, `<a class="back" href="/studio">${icon('left')}Studio</a>
-${pageHead(`${esc(brand.label)} · ${esc(session.theme || 'propositions depuis la médiathèque')}`, `${props.length} proposition(s) · cochez les réseaux à créer dans Metricool (en brouillon)`)}
+${pageHead(`${esc(brand.label)} · ${esc(session.theme || 'propositions depuis la médiathèque')}`, `${props.length} proposition(s) · cochez les réseaux à créer dans Metricool (en brouillon)`,
+  `<form method="post" action="/studio/${session.id}/verifier" data-busy="Vérification…"><button class="btn">${icon('check')}Vérifier les textes</button></form>`)}
 ${jobsPanel(jobs)}
 ${props.map((p, i) => {
     const media = (p.asset_ids || []).map((id) => byId[id]).filter(Boolean);
@@ -81,7 +83,7 @@ ${!falReady ? '<p class="muted small">Clé fal.ai absente : création et retouch
 <form method="post" action="${base}/send" class="prop-nets" onsubmit="return confirm('Créer les réseaux cochés en BROUILLON dans Metricool ? Rien ne sera publié.')">
 ${p.reseaux.map((r, j) => `<div class="pn ${r.statut === 'envoye' ? 'sent' : ''}"><div class="pn-head">${r.statut === 'envoye' ? `<span class="badge bleu"><i></i>Dans Metricool</span>` : `<input type="checkbox" name="nets" value="${j}" checked>`}${NET(r.reseau)}<span class="chip">${esc(r.format)}</span><span class="chip violet">${esc(OBJ[r.objectif] || r.objectif)}</span><span class="muted small">${esc(r.heure)}</span></div>
 ${mock(r.reseau, brand, main, r.texte, r.format)}
-<textarea name="texte_${j}" rows="5">${esc(r.texte)}</textarea><p class="small muted">${icon('target')}${esc(r.pourquoi)}</p>${r.error ? `<div class="alert warn small">${icon('alert')}${esc(r.error)}</div>` : ''}</div>`).join('')}
+<textarea name="texte_${j}" rows="5">${esc(r.texte)}</textarea>${verifBox(r.verif, r.statut !== 'envoye' ? `<button class="btn sm primary" name="only" value="fix_${j}">${icon('check')}Appliquer les corrections</button>` : '')}<p class="small muted">${icon('target')}${esc(r.pourquoi)}</p>${r.error ? `<div class="alert warn small">${icon('alert')}${esc(r.error)}</div>` : ''}</div>`).join('')}
 <div class="prop-foot"><label class="stack"><span class="lbl">Date</span><input type="date" name="date" value="${esc(p.date_conseillee)}"></label><span class="grow"></span>
 <button class="btn" name="only" value="save">${icon('check')}Enregistrer les textes</button><button class="btn primary">${icon('send')}Créer dans Metricool (brouillon)</button></div></form></div></section>`;
   }).join('') || `<section class="panel">${empty('sparkles', 'Aucune proposition')}</section>`}`, flash, 'studio');

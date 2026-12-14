@@ -11,6 +11,15 @@ const OBJ = { notoriete: 'Notoriété', engagement: 'Engagement', conversion: 'C
 // ---------------------------------------------------------------------------
 // Alertes d'anticipation (tableau de bord)
 // ---------------------------------------------------------------------------
+/** Résultat de « Vérifier les textes » sous un texte : vert si rien à redire, sinon fautes (avant → après) et remarques. */
+export function verifBox(v, applyBtn = '') {
+  if (!v) return '';
+  const f = v.fautes || [], r = v.remarques || [];
+  if (v.ok && !f.length && !r.length) return `<div class="verif ok">${icon('check')}Texte vérifié : rien à corriger.</div>`;
+  return `<div class="verif ${f.length ? 'ko' : 'warn'}"><b>${f.length ? `${f.length} faute(s)` : 'Remarques'}</b>
+${f.length ? `<ul>${f.map((x) => `<li><s>${esc(x.avant)}</s> → <b>${esc(x.apres)}</b></li>`).join('')}</ul>` : ''}${r.length ? `<ul class="muted">${r.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}${f.length ? applyBtn : ''}</div>`;
+}
+
 // Onglet Contrôle : liste unique triée par priorité, filtres simples par type.
 const CTRL = { faute: ['Fautes', 'Faute', 'rouge'], image: ['Images', 'Image', 'violet'], texte: ['Textes', 'Texte', 'bleu'], client: ['Retours client', 'Client', 'jaune'], non: ['Non contrôlés', 'Non contrôlé', 'gris'] };
 const LEVEL = { urgent: ['Urgent', 'rouge'], haute: ['Haute', 'jaune'], normale: ['Normale', 'gris'] };
@@ -97,7 +106,7 @@ export function editorialPage({ user, plan, brand, jobs, flash }) {
   const sendable = d.posts.filter((p) => p.statut !== 'ecarte' && p.statut !== 'envoye').length;
   return layout(`Planning ${brand.label}`, user, `<a class="back" href="/editorial">${icon('left')}Plannings</a>
 ${pageHead(`${esc(brand.label)} · ${monthLabel(plan.month)}`, `${d.posts.length} posts proposés · ${counts.garde} retenus · ${counts.envoye} dans Metricool`,
-  `<a class="btn ghost" href="/editorial/${plan.id}/export.md">${icon('download')}Export</a>`)}
+  `<form method="post" action="/editorial/${plan.id}/verifier" data-busy="Vérification…"><button class="btn">${icon('check')}Vérifier les textes</button></form><a class="btn ghost" href="/editorial/${plan.id}/export.md">${icon('download')}Export</a>`)}
 ${jobsPanel(jobs)}
 <div class="grid main-side">
 <section class="panel"><div class="panel-head"><h2>${icon('target')}Stratégie du mois</h2></div><p class="lead">${esc(d.strategie)}</p>
@@ -127,6 +136,7 @@ function ideaCard(plan, p) {
 <div class="form-row"><label><span class="lbl">Date</span><input type="date" name="date" value="${esc(p.date)}"></label><label><span class="lbl">Heure</span><input type="time" name="heure" value="${esc(p.heure)}"></label>
 <label><span class="lbl">Réseau</span><input name="reseau" value="${esc(p.reseau)}"></label></div>
 <label><span class="lbl">Texte</span><textarea name="texte" rows="5">${esc(p.texte)}</textarea></label>
+${verifBox(p.verif, p.statut !== 'envoye' ? `<button class="btn sm primary" name="action" value="appliquer">${icon('check')}Appliquer les corrections</button>` : '')}
 <label><span class="lbl">Brief visuel</span><textarea name="brief_visuel" rows="2">${esc(p.brief_visuel)}</textarea></label>
 <p class="small muted">${icon('sparkles')}${esc(p.pourquoi)}</p>
 ${p.metricool_id ? `<p class="small">Créé dans Metricool (brouillon) ${when(p.sent_at)}.</p>` : ''}
