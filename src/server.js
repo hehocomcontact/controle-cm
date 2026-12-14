@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { db, now } from './db.js';
 import { DEMO, syncAll, syncPosts, syncBrands } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
-import { dashboard, loginPage, postPage, clientsPage, clientPage, usersPage, PROFILE_FIELDS, POST_STATUS } from './views.js';
+import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, PROFILE_FIELDS, POST_STATUS } from './views.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -38,6 +38,24 @@ function visibleBrands(user) {
     : db.prepare('SELECT b.* FROM brands b JOIN user_brands ub ON ub.blog_id = b.blog_id WHERE ub.user_id = ? ORDER BY b.label').all(user.id);
 }
 const canSee = (user, blogId) => visibleBrands(user).some((b) => b.blog_id === blogId);
+
+// ---------- Installation (premier compte admin) ----------
+const noUsers = () => !db.prepare('SELECT COUNT(*) n FROM users').get().n;
+let setupCode = null;
+app.use((req, res, next) => (noUsers() && setupCode && !['/setup', '/health', '/style.css'].includes(req.path) ? res.redirect('/setup') : next()));
+app.get('/setup', (req, res) => (noUsers() ? res.send(setupPage()) : res.redirect('/login')));
+app.post('/setup', (req, res) => {
+  if (!noUsers() || !setupCode) return res.redirect('/login');
+  const { code, email, name, password } = req.body;
+  const ok = typeof code === 'string' && code.length === setupCode.length && crypto.timingSafeEqual(Buffer.from(code), Buffer.from(setupCode));
+  if (!ok) return res.status(401).send(setupPage("Code d'installation incorrect."));
+  if (!email || !name || String(password || '').length < 10) return res.status(400).send(setupPage('Renseignez nom, email et un mot de passe de 10 caractères minimum.'));
+  const r = db.prepare("INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, 'admin')")
+    .run(String(email).toLowerCase().trim(), String(name).trim(), bcrypt.hashSync(password, 12));
+  setupCode = null;
+  req.session.uid = r.lastInsertRowid;
+  res.redirect('/');
+});
 
 app.get('/login', (req, res) => res.send(loginPage()));
 app.post('/login', (req, res) => {
@@ -205,7 +223,10 @@ app.listen(port, () => {
       db.prepare("INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, 'admin')")
         .run(ADMIN_EMAIL.toLowerCase().trim(), ADMIN_NAME || 'Admin', bcrypt.hashSync(ADMIN_PASSWORD, 12));
       console.log(`Compte admin ${ADMIN_EMAIL} créé au premier démarrage.`);
-    } else console.log('Aucun compte : définissez ADMIN_EMAIL et ADMIN_PASSWORD (10+ caractères), ou lancez  node scripts/create-user.js email "Nom" motdepasse admin');
+    } else {
+      setupCode = crypto.randomBytes(4).toString('hex').toUpperCase();
+      console.log(`Aucun compte. Ouvrez /setup et saisissez le code d'installation : ${setupCode} (usage unique)`);
+    }
   }
   syncBrands().catch((e) => console.error('sync marques', e.message));
 });

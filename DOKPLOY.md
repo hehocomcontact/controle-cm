@@ -13,9 +13,6 @@ Enregistrement `A` : `control.hehocom.fr` → IP du serveur Dokploy qui portera 
    ```
    NODE_ENV=production
    SESSION_SECRET=<openssl rand -hex 32>
-   ADMIN_EMAIL=florian@hehocom.fr
-   ADMIN_NAME=Florian
-   ADMIN_PASSWORD=<mot de passe fort, 10 caractères min.>
    METRICOOL_API_TOKEN=
    METRICOOL_USER_ID=
    ANTHROPIC_API_KEY=
@@ -25,7 +22,9 @@ Enregistrement `A` : `control.hehocom.fr` → IP du serveur Dokploy qui portera 
 8. **Deploy**. Contrôle : `https://control.hehocom.fr/health` → `{"ok":true,...}`.
 
 ## 3. Premier accès
-Se connecter avec `ADMIN_EMAIL` / `ADMIN_PASSWORD` (compte créé au premier démarrage, base vide uniquement).
+Au premier démarrage (base vide), le serveur écrit un **code d'installation** dans ses logs (Dokploy → application → Logs).
+Ouvrir `https://control.hehocom.fr` (redirige vers `/setup`), saisir ce code, son nom, son email et son mot de passe : c'est le compte admin. Le code ne sert qu'une fois.
+(Option : `ADMIN_EMAIL` + `ADMIN_PASSWORD` dans Environment créent directement le compte admin.)
 Puis **Équipe** : créer les comptes des CM et leur affecter leurs clients, et **Fiches clients** : remplir les fiches.
 
 ## 4. Brancher les vraies données

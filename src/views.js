@@ -36,6 +36,17 @@ ${error ? `<p class="error">${esc(error)}</p>` : ''}
 <button>Se connecter</button></form>`);
 }
 
+export function setupPage(error) {
+  return layout('Installation', null, `<form class="card login" method="post" action="/setup">
+<h1>Control<span>CM</span></h1><p class="muted">Création du premier compte administrateur. Le code d'installation est affiché dans les logs du serveur (Dokploy → Logs).</p>
+${error ? `<p class="error">${esc(error)}</p>` : ''}
+<label>Code d'installation<input name="code" required autofocus autocomplete="off"></label>
+<label>Nom<input name="name" required></label>
+<label>Email<input type="email" name="email" required></label>
+<label>Mot de passe (10 caractères min.)<input type="password" name="password" minlength="10" required></label>
+<button>Créer le compte admin</button></form>`);
+}
+
 export const pill = (a) => (a ? `<span class="pill ${a.color}">${a.score}/100${a.blocking ? ` · ${a.blocking} bloquant${a.blocking > 1 ? 's' : ''}` : ''}</span>` : '<span class="pill none">Non analysé</span>');
 
 export function dashboard({ user, posts, brands, brandFilter, demo, aiDemo, flash }) {
