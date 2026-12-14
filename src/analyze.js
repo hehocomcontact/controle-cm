@@ -15,7 +15,9 @@ function makeClient() {
   const c = new Anthropic();
   const m = c.beta.messages;
   const create = m.create.bind(m), parse = m.parse.bind(m);
-  m.create = (p, o) => create(wellFormed(p), o);
+  // Au-delà de ~21 000 jetons de sortie, le SDK exige le streaming (réponse possiblement > 10 min) :
+  // on passe alors par stream() et on attend le message complet, de façon transparente pour l'appelant.
+  m.create = (p, o) => (!p.stream && p.max_tokens > 16000 ? m.stream(wellFormed(p), o).finalMessage() : create(wellFormed(p), o));
   m.parse = (p, o) => parse(wellFormed(p), o);
   return c;
 }
