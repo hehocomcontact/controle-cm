@@ -1,0 +1,48 @@
+import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const file = process.env.DB_PATH || './data/control.db';
+fs.mkdirSync(path.dirname(file), { recursive: true });
+export const db = new Database(file);
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+  password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'cm' -- cm | responsable | admin
+);
+CREATE TABLE IF NOT EXISTS brands (
+  blog_id TEXT PRIMARY KEY, label TEXT NOT NULL, timezone TEXT, networks TEXT, synced_at TEXT
+);
+CREATE TABLE IF NOT EXISTS user_brands (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blog_id TEXT NOT NULL REFERENCES brands(blog_id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, blog_id)
+);
+CREATE TABLE IF NOT EXISTS client_profiles (
+  blog_id TEXT PRIMARY KEY REFERENCES brands(blog_id) ON DELETE CASCADE,
+  data TEXT NOT NULL DEFAULT '{}', updated_at TEXT, updated_by INTEGER
+);
+CREATE TABLE IF NOT EXISTS posts (
+  id TEXT PRIMARY KEY, blog_id TEXT NOT NULL REFERENCES brands(blog_id) ON DELETE CASCADE,
+  publication_date TEXT, networks TEXT, text TEXT, media TEXT, raw TEXT, synced_at TEXT,
+  status TEXT NOT NULL DEFAULT 'a_controler' -- a_controler | a_corriger | pret_client | valide
+);
+CREATE TABLE IF NOT EXISTS analyses (
+  id INTEGER PRIMARY KEY, post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL, created_by INTEGER, model TEXT, score INTEGER, color TEXT,
+  blocking INTEGER, result TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contestations (
+  id INTEGER PRIMARY KEY, analysis_id INTEGER NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+  criterion TEXT NOT NULL, user_id INTEGER, comment TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS status_log (
+  id INTEGER PRIMARY KEY, post_id TEXT NOT NULL, user_id INTEGER, status TEXT NOT NULL,
+  comment TEXT, created_at TEXT NOT NULL
+);
+`);
+
+export const now = () => new Date().toISOString();
