@@ -10,7 +10,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS jobs (
 db.prepare("UPDATE jobs SET status = 'error', error = 'Interrompue par un redémarrage du serveur, relancez-la.', finished_at = ? WHERE status = 'running'").run(now());
 
 /** Durée par défaut (secondes, par unité) tant qu'on n'a pas d'historique. */
-const DEFAULT_SECONDS = { analyze: 50, analyze_batch: 50, sync: 8, research: 150, history: 120 };
+const DEFAULT_SECONDS = { analyze: 50, analyze_batch: 50, sync: 8, research: 150, history: 120, lynx: 90, retouch: 90 };
 
 /** Durée moyenne observée par unité pour ce type de tâche (10 dernières réussies). */
 function secondsPerUnit(kind) {
@@ -76,7 +76,7 @@ export function jobView(row) {
   return {
     id: row.id, kind: row.kind, label: row.label, status: row.status, steps, progress,
     elapsed: Math.round(elapsed), remaining, error: row.error, redirect: row.redirect,
-    result: row.result ? JSON.parse(row.result) : null, blog_id: row.blog_id, post_id: row.post_id,
+    result: row.result ? JSON.parse(row.result) : null, blog_id: row.blog_id, post_id: row.post_id, user_id: row.user_id,
   };
 }
 

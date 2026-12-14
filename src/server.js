@@ -7,8 +7,9 @@ import { db, now } from './db.js';
 import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetchPublished } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
 import { researchProfile, learnHistory, learnFromFeedback } from './insights.js';
+import { runLynx, toolLabel, lastText } from './lynx.js';
 import { startJob, jobView, getJob, recentJobs, runningJob } from './jobs.js';
-import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, planningPage, statsPage, homePage, searchPage, PROFILE_FIELDS, POST_STATUS, CLIENT_STATUS } from './views.js';
+import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, planningPage, statsPage, homePage, searchPage, lynxPage, PROFILE_FIELDS, POST_STATUS, CLIENT_STATUS } from './views.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -179,22 +180,192 @@ app.get('/', auth, (req, res) => {
   res.send(homePage({ user: req.user, k, todo, days, clientsAttention, feedback, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash }));
 });
 
+/** Période de contrôle : semaine / mois / 3 mois (avec décalage), sinon « à venir ». */
+function periodRange(period, o = 0) {
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const fr = (d, opt) => d.toLocaleDateString('fr-FR', opt);
+  if (period === 'semaine') {
+    const s = new Date(t); s.setDate(t.getDate() - ((t.getDay() + 6) % 7) + o * 7); const e = new Date(s.getTime() + 7 * 864e5);
+    return { from: iso(s), to: iso(e), label: `${fr(s, { day: 'numeric', month: 'short' })} – ${fr(new Date(e - 864e5), { day: 'numeric', month: 'short' })}` };
+  }
+  if (period === 'mois' || period === '3mois') {
+    const n = period === 'mois' ? 1 : 3;
+    const s = new Date(t.getFullYear(), t.getMonth() + o * n, 1), e = new Date(t.getFullYear(), t.getMonth() + (o + 1) * n, 1);
+    return { from: iso(s), to: iso(e), label: n === 1 ? fr(s, { month: 'long', year: 'numeric' }) : `${fr(s, { month: 'short' })} – ${fr(new Date(e - 864e5), { month: 'short', year: 'numeric' })}` };
+  }
+  return { from: yesterday(), to: null, label: 'À venir' };
+}
+
 app.get('/posts', auth, (req, res) => {
   const brands = visibleBrands(req.user);
   const brandFilter = brands.some((b) => b.blog_id === req.query.brand) ? req.query.brand : '';
   const cs = CLIENT_STATUS[req.query.client] ? req.query.client : '';
   const view = req.query.view === 'todo' ? 'todo' : '';
+  const period = ['semaine', 'mois', '3mois'].includes(req.query.p) ? req.query.p : '';
+  const o = Math.max(-24, Math.min(24, parseInt(req.query.o, 10) || 0));
+  const range = periodRange(period, o);
   const ids = brandFilter ? [brandFilter] : brands.map((b) => b.blog_id);
   const all = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid FROM posts p
     JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
-    WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND (p.publication_date IS NULL OR p.publication_date >= ?)
-    ORDER BY p.publication_date`).all(...ids, yesterday()) : [];
+    WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND p.publication_date >= ? ${range.to ? 'AND p.publication_date < ?' : ''}
+    ORDER BY p.publication_date`).all(...ids, range.from, ...(range.to ? [range.to] : [])) : [];
   const isTodo = (p) => p.client_status === 'refuse' || p.color === 'rouge' || p.unread_notes > 0 || (!p.aid && p.client_status !== 'publie');
-  const counts = { all: all.length, todo: all.filter(isTodo).length };
+  const counts = { all: all.length, todo: all.filter(isTodo).length, unchecked: all.filter((p) => !p.aid && p.client_status !== 'publie').length };
   for (const k of Object.keys(CLIENT_STATUS)) counts[k] = all.filter((p) => p.client_status === k).length;
   const posts = all.filter((p) => (view ? isTodo(p) : cs ? p.client_status === cs : true));
   const jobs = recentJobs({ blogIds: ids, kinds: ['sync', 'analyze_batch'] });
-  res.send(dashboard({ user: req.user, posts, brands, brandFilter, clientFilter: cs, view, q: req.query.q || '', counts, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash }));
+  res.send(dashboard({ user: req.user, posts, brands, brandFilter, clientFilter: cs, view, period, o, range, q: req.query.q || '', counts, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash }));
+});
+
+// ---------- Lynx : assistant IA ----------
+db.exec(`CREATE TABLE IF NOT EXISTS lynx_convs (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT, messages TEXT NOT NULL DEFAULT '[]',
+  error TEXT, draft TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+)`);
+const normName = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+
+/** Outils de Lynx, limités aux clients visibles par l'utilisateur. */
+function lynxTools(user) {
+  const brands = visibleBrands(user);
+  const allIds = brands.map((b) => b.blog_id);
+  const findClient = (name) => {
+    const n = normName(name);
+    const exact = brands.filter((b) => normName(b.label) === n);
+    const hits = exact.length ? exact : brands.filter((b) => normName(b.label).includes(n));
+    if (!hits.length) throw new Error(`Client « ${name} » introuvable. Clients possibles : ${brands.map((b) => b.label).join(', ')}`);
+    if (hits.length > 1) throw new Error(`Plusieurs clients correspondent à « ${name} » : ${hits.map((b) => b.label).join(', ')}`);
+    return hits[0];
+  };
+  const idsFor = (name) => (name ? [findClient(name).blog_id] : allIds);
+  const ph = (a) => a.map(() => '?').join(',') || "''";
+  const day = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) ? d : null;
+  const compact = (p) => ({ id: p.id, client: p.brand_label, date: String(p.publication_date || '').slice(0, 16).replace('T', ' '), reseaux: JSON.parse(p.networks || '[]'),
+    type: p.post_type, texte: String(p.text || '').slice(0, 220), score: p.score ?? null, couleur: p.color ?? null, bloquants: p.blocking ?? null,
+    validation_client: p.client_status, commentaires: p.notes_count || 0, non_lus: p.unread_notes || 0 });
+  const postsIn = ({ from, to, client, status, only_unchecked, force } = {}) => {
+    const ids = idsFor(client); const f = day(from) || yesterday().slice(0, 10); const t = day(to);
+    return db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
+      WHERE p.blog_id IN (${ph(ids)}) AND p.publication_date >= ? ${t ? 'AND p.publication_date < ?' : ''} ${status ? 'AND p.client_status = ?' : ''}
+      ${only_unchecked || force === false ? 'AND a.id IS NULL' : ''} ORDER BY p.publication_date LIMIT 300`).all(...ids, f, ...(t ? [t] : []), ...(status ? [status] : []));
+  };
+  return {
+    list_posts: (i) => { const rows = postsIn(i); return { total: rows.length, posts: rows.slice(0, 200).map(compact) }; },
+    analyze_posts: async (i, step) => {
+      let list;
+      if (i.post_ids?.length) list = db.prepare(`SELECT p.*, b.label AS brand_label FROM posts p JOIN brands b ON b.blog_id = p.blog_id WHERE p.blog_id IN (${ph(allIds)}) AND p.id IN (${ph(i.post_ids)})`).all(...allIds, ...i.post_ids.map(String));
+      else list = postsIn({ ...i, only_unchecked: !i.force }).filter((p) => p.client_status !== 'publie');
+      list = list.slice(0, 25);
+      const out = [];
+      for (const [k, p] of list.entries()) {
+        step?.update?.(`${k + 1}/${list.length} · ${p.brand_label}`);
+        try {
+          const r = await runAnalysis(p, user.id);
+          out.push({ id: p.id, client: p.brand_label, date: String(p.publication_date).slice(0, 16).replace('T', ' '), score: r.score, couleur: r.color, bloquants: r.blocking,
+            verdict: r.resume, a_modifier: r.plan_action || [], infos_manquantes: r.infos_manquantes || '' });
+        } catch (e) { out.push({ id: p.id, client: p.brand_label, erreur: e.message }); }
+      }
+      return { controles: out.length, resultats: out };
+    },
+    get_post: ({ post_id }) => {
+      const p = db.prepare(`SELECT p.*, b.label AS brand_label FROM posts p JOIN brands b ON b.blog_id = p.blog_id WHERE p.id = ? AND p.blog_id IN (${ph(allIds)})`).get(String(post_id), ...allIds);
+      if (!p) throw new Error('Post introuvable.');
+      const a = db.prepare('SELECT * FROM analyses WHERE post_id = ? ORDER BY id DESC LIMIT 1').get(p.id);
+      return { ...compact(p), texte: p.text, visuels: JSON.parse(p.media || '[]'), analyse: a ? JSON.parse(a.result) : null,
+        retours: db.prepare('SELECT verdict, author, comment, created_at, is_client FROM feedback WHERE post_id = ? ORDER BY created_at').all(p.id) };
+    },
+    client_knowledge: ({ client }) => {
+      const b = findClient(client); const ins = latestInsight(b.blog_id);
+      return { client: b.label, fiche: getProfile(b.blog_id), apprentissages: activeLearnings(b.blog_id).map((l) => ({ type: l.kind, texte: l.text, pourquoi: l.why, source: l.source })),
+        historique: ins ? { mois: ins.months, date: ins.created_at, ...ins.data } : null, derniers_retours: clientFeedback(b.blog_id, 12).map((f) => ({ verdict: f.verdict, commentaire: f.comment, date: f.created_at })) };
+    },
+    client_feedback: ({ from, to, client }) => {
+      const ids = idsFor(client);
+      return db.prepare(`SELECT f.post_id, b.label client, f.verdict, f.author, f.comment, f.created_at date, substr(f.post_text, 1, 140) post FROM feedback f JOIN brands b ON b.blog_id = f.blog_id
+        WHERE f.blog_id IN (${ph(ids)}) AND f.is_client = 1 AND f.created_at >= ? AND f.created_at < ? ORDER BY f.created_at DESC LIMIT 150`).all(...ids, day(from) || '2000-01-01', day(to) || '2100-01-01');
+    },
+    stats: ({ from, to, client }) => {
+      const ids = idsFor(client);
+      return db.prepare(`SELECT b.label client, COUNT(*) prevus, SUM(p.client_status = 'publie') publies, SUM(p.client_status = 'attente') attente,
+        SUM(p.client_status = 'refuse') refuses, SUM(p.client_status = 'valide') valides, SUM(a.id IS NOT NULL) controles, ROUND(AVG(a.score)) score_moyen
+        FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST} WHERE p.blog_id IN (${ph(ids)}) AND p.publication_date >= ? AND p.publication_date < ?
+        GROUP BY b.blog_id ORDER BY prevus DESC`).all(...ids, day(from) || '2000-01-01', day(to) || '2100-01-01');
+    },
+    save_learning: ({ client, kind, text, why }) => {
+      const b = findClient(client);
+      if (!['aime', 'aime_pas', 'regle', 'info'].includes(kind) || !String(text || '').trim()) throw new Error('Enseignement invalide.');
+      db.prepare(`INSERT INTO learnings (blog_id, kind, text, why, source, created_at, created_by) VALUES (?, ?, ?, ?, 'Lynx', ?, ?)`).run(b.blog_id, kind, String(text).slice(0, 500), String(why || '').slice(0, 500), now(), user.id);
+      return { ok: true, client: b.label };
+    },
+  };
+}
+
+/** Messages affichables d'une conversation (texte de l'utilisateur, réponses et outils utilisés). */
+function lynxDisplay(messages) {
+  const out = [];
+  for (const m of messages) {
+    if (m.role === 'user') {
+      if (typeof m.content === 'string') out.push({ role: 'user', text: m.content });
+      continue;
+    }
+    const blocks = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content;
+    let last = out[out.length - 1];
+    if (!last || last.role !== 'assistant') { last = { role: 'assistant', text: '', tools: [] }; out.push(last); }
+    for (const b of blocks) {
+      if (b.type === 'text' && b.text.trim()) last.text += (last.text ? '\n\n' : '') + b.text;
+      if (b.type === 'tool_use') last.tools.push(toolLabel(b.name, b.input));
+    }
+  }
+  return out;
+}
+
+app.get('/lynx', auth, (req, res) => {
+  const convs = db.prepare('SELECT id, title, updated_at FROM lynx_convs WHERE user_id = ? ORDER BY updated_at DESC LIMIT 30').all(req.user.id);
+  const conv = req.query.c ? db.prepare('SELECT * FROM lynx_convs WHERE id = ? AND user_id = ?').get(req.query.c, req.user.id) : null;
+  const jobs = recentJobs({ kinds: ['lynx'] }).filter((j) => j.user_id === req.user.id && (!conv || j.post_id === `lynx-${conv.id}`));
+  res.send(lynxPage({ user: req.user, convs, conv, msgs: conv ? lynxDisplay(JSON.parse(conv.messages)) : [], jobs, prompt: req.query.q || '', flash: res.locals.flash }));
+});
+
+app.post('/lynx/send', auth, (req, res) => {
+  const text = String(req.body.text || '').trim().slice(0, 4000);
+  if (!text) return res.redirect('/lynx');
+  let conv = req.body.c ? db.prepare('SELECT * FROM lynx_convs WHERE id = ? AND user_id = ?').get(req.body.c, req.user.id) : null;
+  if (!conv) {
+    const id = db.prepare('INSERT INTO lynx_convs (user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').run(req.user.id, text.slice(0, 70), now(), now()).lastInsertRowid;
+    conv = db.prepare('SELECT * FROM lynx_convs WHERE id = ?').get(id);
+  }
+  if (runningJob('lynx', `lynx-${conv.id}`)) { flash(req, 'Lynx répond déjà dans cette conversation.'); return res.redirect(`/lynx?c=${conv.id}`); }
+  const before = JSON.parse(conv.messages);
+  const history = [...before, { role: 'user', content: text }];
+  db.prepare('UPDATE lynx_convs SET messages = ?, error = NULL, draft = NULL, updated_at = ? WHERE id = ?').run(JSON.stringify(history), now(), conv.id);
+  const user = req.user;
+  const brands = visibleBrands(user);
+  const id = startJob({ kind: 'lynx', label: `Lynx · ${text.slice(0, 60)}`, postId: `lynx-${conv.id}`, userId: user.id, steps: ['Lynx lit la demande'], units: 1 }, async (job) => {
+    job.start(0);
+    let first = true;
+    const onTool = (name, input) => {
+      if (first) { job.done(0); first = false; }
+      const k = job.add(toolLabel(name, input)); job.start(k);
+      return { update: (d) => job.start(k, d), end: (err) => (err ? job.fail(k, err) : job.done(k)) };
+    };
+    try {
+      const r = await runLynx({ history, impl: lynxTools(user), onTool,
+        ctx: { today: new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Paris' }) + ` (${new Date().toISOString().slice(0, 10)})`, userName: user.name, clients: brands.map((b) => b.label).join(', ') } });
+      if (first) job.done(0);
+      const w = job.add('Rédaction de la réponse'); job.done(w);
+      db.prepare('UPDATE lynx_convs SET messages = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(r.messages), now(), conv.id);
+      return { message: lastText(r.messages).slice(0, 200), redirect: `/lynx?c=${conv.id}` };
+    } catch (e) {
+      db.prepare('UPDATE lynx_convs SET messages = ?, error = ?, draft = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(before), e.message.slice(0, 300), text, now(), conv.id);
+      throw e;
+    }
+  });
+  res.redirect(`/lynx?c=${conv.id}&job=${id}`);
+});
+
+app.post('/lynx/:id/delete', auth, (req, res) => {
+  db.prepare('DELETE FROM lynx_convs WHERE id = ? AND user_id = ?').run(req.params.id, req.user.id);
+  res.redirect('/lynx');
 });
 
 app.get('/search', auth, (req, res) => {
@@ -262,10 +433,18 @@ app.post('/posts/:id/analyze', auth, (req, res) => {
 
 app.post('/analyze-pending', auth, (req, res) => {
   const ids = brandIdsOf(req.user).filter((id) => !req.body.brand || id === req.body.brand);
-  const pending = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label FROM posts p JOIN brands b ON b.blog_id = p.blog_id
-    WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND p.publication_date >= ? AND p.client_status NOT IN ('publie')
-    AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.post_id = p.id) ORDER BY p.publication_date LIMIT 20`).all(...ids, yesterday()) : [];
-  if (!pending.length) { flash(req, 'Aucun post à venir sans analyse.'); return res.redirect(backTo(req, '/posts')); }
+  const ph = ids.map(() => '?').join(',') || "''";
+  const picked = [].concat(req.body.ids || []).map(String).slice(0, 60);
+  const dateOk = (d) => /^\d{4}-\d{2}-\d{2}/.test(String(d || ''));
+  const from = dateOk(req.body.from) ? req.body.from : yesterday();
+  const to = dateOk(req.body.to) ? req.body.to : null;
+  const pending = !ids.length ? [] : picked.length
+    ? db.prepare(`SELECT p.*, b.label AS brand_label FROM posts p JOIN brands b ON b.blog_id = p.blog_id
+      WHERE p.blog_id IN (${ph}) AND p.id IN (${picked.map(() => '?').join(',')}) ORDER BY p.publication_date`).all(...ids, ...picked)
+    : db.prepare(`SELECT p.*, b.label AS brand_label FROM posts p JOIN brands b ON b.blog_id = p.blog_id
+      WHERE p.blog_id IN (${ph}) AND p.publication_date >= ? ${to ? 'AND p.publication_date < ?' : ''} AND p.client_status NOT IN ('publie')
+      AND NOT EXISTS (SELECT 1 FROM analyses a WHERE a.post_id = p.id) ORDER BY p.publication_date LIMIT 60`).all(...ids, from, ...(to ? [to] : []));
+  if (!pending.length) { flash(req, picked.length ? 'Aucun post sélectionné.' : 'Tous les posts de la période sont déjà contrôlés.'); return res.redirect(backTo(req, '/posts')); }
   const fmt = (d) => (d ? new Date(d).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
   const id = startJob({ kind: 'analyze_batch', label: `Analyse IA de ${pending.length} post(s)`, blogId: req.body.brand || null, userId: req.user.id,
     steps: pending.map((p) => `${p.brand_label} · ${fmt(p.publication_date)}`), units: pending.length }, async (job) => {
@@ -684,7 +863,7 @@ app.post('/account', auth, (req, res) => {
   res.redirect('/account');
 });
 
-app.get('/health', (req, res) => res.json({ ok: true, metricool: DEMO ? 'demo' : 'api', ai: AI_DEMO ? 'demo' : 'claude' }));
+app.get('/health', (req, res) => res.json({ ok: true, metricool: DEMO ? 'demo' : 'api', ai: AI_DEMO ? 'demo' : 'claude', images: process.env.FAL_KEY ? 'fal' : 'absent' }));
 
 // Synchronisation automatique toutes les 15 minutes.
 const SYNC_MIN = Number(process.env.SYNC_INTERVAL_MINUTES || 15);

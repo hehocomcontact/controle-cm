@@ -19,6 +19,7 @@ export const PROFILE_FIELDS = [
   ['retours_client', 'Historique des retours client', 'Remarques récurrentes du client', '« Trop sombre », « pas de photos en contre-jour »'],
 ];
 
+const ASSET_V = process.env.SOURCE_COMMIT?.slice(0, 8) || Date.now().toString(36);
 const ICONS = {
   home: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
   posts: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
@@ -43,6 +44,7 @@ const ICONS = {
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/>',
   copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  lynx: '<path d="M4 3l4 5h8l4-5v9a8 8 0 0 1-16 0z"/><path d="M9 13h.01M15 13h.01M10 17l2 1 2-1"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>', plus: '<path d="M12 5v14M5 12h14"/>', send: '<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>',
 };
 export const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -59,12 +61,12 @@ ${Object.entries(hidden).map(([k, v]) => `<input type="hidden" name="${k}" value
 export function layout(title, user, body, flash, active = '') {
   const b = user?.badges || {};
   const nav = [
-    ['Pilotage', [['/', 'home', 'Tableau de bord', 'home'], ['/posts', 'posts', 'Posts', 'posts', b.todo], ['/planning', 'calendar', 'Planning', 'planning'], ['/stats', 'chart', 'Statistiques', 'stats']]],
+    ['Pilotage', [['/', 'home', 'Tableau de bord', 'home'], ['/lynx', 'lynx', 'Lynx', 'lynx'], ['/posts', 'posts', 'Posts', 'posts', b.todo], ['/planning', 'calendar', 'Planning', 'planning'], ['/stats', 'chart', 'Statistiques', 'stats']]],
     ['Clients', [['/clients', 'clients', 'Comptes clients', 'clients', b.feedback]]],
     ...(user?.role === 'admin' ? [['Administration', [['/admin/users', 'team', 'Équipe', 'team']]]] : []),
   ];
   const head = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} · Control CM</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="/style.css"></head>`;
+<title>${esc(title)} · Control CM</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="/style.css?v=${ASSET_V}"></head>`;
   if (!user) return `${head}<body class="auth">${body}</body></html>`;
   return `${head}<body><div class="app">
 <aside class="sidebar"><a class="logo" href="/"><span class="logo-mark">C</span><span>Control<b>CM</b></span></a>
@@ -75,7 +77,7 @@ ${nav.map(([g, items]) => `<div class="nav-group"><div class="nav-label">${g}</d
 <form class="search" action="/search" method="get">${icon('search')}<input name="q" placeholder="Rechercher un client, un post, un commentaire…" autocomplete="off"><kbd>⌘K</kbd></form>
 <div class="top-actions"><form method="post" action="/sync" data-busy="Synchro…"><input type="hidden" name="back" value=""><button class="btn ghost" title="Synchroniser Metricool">${icon('refresh')}<span>Synchroniser</span></button></form></div></header>
 <div class="content">${flash ? `<div class="flash">${icon('check')}<span>${esc(flash)}</span></div>` : ''}${body}${user.jobs?.length && !body.includes('data-job-id') ? jobsPanel(user.jobs) : ''}</div></div></div>
-<script src="/jobs.js" defer></script><script>document.querySelectorAll('input[name=back]').forEach(i=>i.value=location.pathname+location.search.replace(/[?&]job=[^&]*/,''))</script></body></html>`;
+<script src="/jobs.js?v=${ASSET_V}" defer></script><script>document.querySelectorAll('input[name=back]').forEach(i=>i.value=location.pathname+location.search.replace(/[?&]job=[^&]*/,''))</script></body></html>`;
 }
 
 /** Tâches de fond : cartes flottantes en bas à droite, mises à jour en direct par /jobs.js. */
@@ -131,6 +133,7 @@ export function homePage({ user, k, todo, days, clientsAttention, feedback, demo
   `<form method="post" action="/analyze-pending" data-busy="Lancement…"><input type="hidden" name="back" value="/"><button class="btn primary">${icon('sparkles')}Contrôler les posts à venir</button></form>`)}
 ${demo || aiDemo ? `<div class="alert warn">${icon('alert')}Mode démo : ${[demo && 'pas de clé Metricool', aiDemo && 'pas de clé Anthropic'].filter(Boolean).join(' · ')}.</div>` : ''}
 ${jobsPanel(jobs)}
+<form method="post" action="/lynx/send" class="lynx-quick" data-busy="Envoi à Lynx…"><span class="bot-av">${icon('lynx')}</span><input name="text" required placeholder="Demandez à Lynx : « vérifie tous les posts de cette semaine et dis-moi quoi revoir »"><button class="btn primary">${icon('send')}Envoyer</button></form>
 <div class="kpis">${kpi('calendar', k.today, 'posts aujourd’hui', '', '/planning')}${kpi('posts', k.week, 'posts cette semaine', '', '/posts')}
 ${kpi('alert', k.toFix, 'à corriger avant envoi', 'rouge', '/posts?view=todo')}${kpi('clock', k.waiting, 'en attente du client', 'jaune', '/posts?client=attente')}
 ${kpi('x', k.refused, 'refusés par le client', 'rouge', '/posts?client=refuse')}${kpi('sparkles', `${k.coverage} %`, 'contrôlés par l’IA (7 j)', 'bleu', '/posts?view=todo')}</div>
@@ -160,24 +163,34 @@ ${feedback.length ? `<section class="panel"><div class="panel-head"><h2>Commenta
 ${n ? '' : empty('search', 'Aucun résultat', 'Essayez un nom de client, un mot du texte d’un post ou d’un commentaire.')}`, null, '');
 }
 
-const postsTable = (posts) => `<div class="table-wrap"><table class="data"><thead><tr><th>Publication</th><th>Post</th><th>Client</th><th>Réseaux</th><th>Contrôle IA</th><th>Validation client</th></tr></thead><tbody>
-${posts.map((p) => `<tr data-href="/posts/${encodeURIComponent(p.id)}"><td class="nowrap">${when(p.publication_date)}</td>
+const postsTable = (posts, select = false) => `<div class="table-wrap"><table class="data"><thead><tr>${select ? '<th class="sel"><input type="checkbox" onclick="document.querySelectorAll(\'input[name=ids]\').forEach(c=>{if(c.closest(\'tr\').style.display!==\'none\')c.checked=this.checked});updSel()"></th>' : ''}<th>Publication</th><th>Post</th><th>Client</th><th>Réseaux</th><th>Contrôle IA</th><th>Validation client</th></tr></thead><tbody>
+${posts.map((p) => `<tr data-href="/posts/${encodeURIComponent(p.id)}">${select ? `<td class="sel"><input type="checkbox" name="ids" value="${esc(p.id)}" form="bulk" onchange="updSel()"></td>` : ''}<td class="nowrap">${when(p.publication_date)}</td>
 <td><div class="post-cell">${thumb(p)}<span>${p.text ? esc(p.text.slice(0, 90)) + (p.text.length > 90 ? '…' : '') : '<span class="muted">(aucun texte)</span>'}</span></div></td>
 <td class="nowrap"><span class="who">${avatar(p.brand_label, 'xs')}${esc(p.brand_label)}</span></td><td>${nets(p)}${p.post_type ? `<span class="net light">${esc(p.post_type.toLowerCase())}</span>` : ''}</td>
 <td>${pill(p.score != null ? p : null)}</td><td class="nowrap">${clientBadge(p.client_status)} ${notesBadge(p)}</td></tr>`).join('')}</tbody></table></div>`;
 
-export function dashboard({ user, posts, brands, brandFilter, clientFilter, view, q, demo, aiDemo, jobs, flash, counts = {} }) {
-  const qs = (extra) => `/posts?${new URLSearchParams({ ...(brandFilter ? { brand: brandFilter } : {}), ...extra })}`;
+export function dashboard({ user, posts, brands, brandFilter, clientFilter, view, period = '', o = 0, range = {}, q, demo, aiDemo, jobs, flash, counts = {} }) {
+  const base = { ...(brandFilter ? { brand: brandFilter } : {}), ...(period ? { p: period } : {}), ...(period && o ? { o } : {}) };
+  const qs = (extra, b = base) => `/posts?${new URLSearchParams({ ...b, ...extra })}`;
   const seg = [['', 'Tous', counts.all], ['todo', 'À traiter', counts.todo], ...Object.entries(CLIENT_STATUS).filter(([k]) => k !== 'brouillon').map(([k, [l]]) => [`c:${k}`, l, counts[k]])];
   const cur = view === 'todo' ? 'todo' : clientFilter ? `c:${clientFilter}` : '';
-  return layout('Posts', user, `${pageHead('Posts', 'Les posts planifiés dans Metricool, de hier aux prochaines semaines.',
-  `${brandSelect(brands, brandFilter, '/posts', { ...(clientFilter ? { client: clientFilter } : {}), ...(view ? { view } : {}) })}
-<form method="post" action="/analyze-pending" data-busy="Lancement…"><input type="hidden" name="back" value=""><input type="hidden" name="brand" value="${esc(brandFilter || '')}"><button class="btn primary">${icon('sparkles')}Contrôler les non analysés</button></form>`)}
+  const keep = { ...(view ? { view } : {}), ...(clientFilter ? { client: clientFilter } : {}) };
+  const periods = [['', 'À venir'], ['semaine', 'Semaine'], ['mois', 'Mois'], ['3mois', '3 mois']];
+  const pq = (pp, oo = 0) => `/posts?${new URLSearchParams({ ...(brandFilter ? { brand: brandFilter } : {}), ...keep, ...(pp ? { p: pp } : {}), ...(pp && oo ? { o: oo } : {}) })}`;
+  return layout('Posts', user, `${pageHead('Contrôle des posts', 'Choisissez une période, filtrez, cochez et lancez le contrôle IA.',
+  `${brandSelect(brands, brandFilter, '/posts', { ...keep, ...(period ? { p: period } : {}) })}`)}
 ${demo || aiDemo ? `<div class="alert warn">${icon('alert')}Mode démo actif.</div>` : ''}
 ${jobsPanel(jobs)}
+<div class="period-bar"><nav class="segments big">${periods.map(([k, l]) => `<a href="${pq(k)}" class="${period === k ? 'on' : ''}">${l}</a>`).join('')}</nav>
+${period ? `<div class="pager"><a class="icon-btn" href="${pq(period, o - 1)}">${icon('left')}</a><b>${esc(range.label)}</b><a class="icon-btn" href="${pq(period, o + 1)}">${icon('right')}</a>${o ? `<a class="btn ghost sm" href="${pq(period)}">Actuelle</a>` : ''}</div>` : ''}
+<div class="period-actions"><form method="post" action="/analyze-pending" id="bulk" data-busy="Lancement…"><input type="hidden" name="back" value=""><input type="hidden" name="brand" value="${esc(brandFilter || '')}">
+<input type="hidden" name="from" value="${esc(range.from || '')}"><input type="hidden" name="to" value="${esc(range.to || '')}">
+<button class="btn" id="sel-btn" name="mode" value="sel" style="display:none">${icon('sparkles')}<span>Contrôler la sélection (<b id="sel-n">0</b>)</span></button>
+<button class="btn primary" name="mode" value="all" ${counts.unchecked ? '' : 'disabled'} onclick="document.querySelectorAll('input[name=ids]').forEach(c=>c.checked=false)">${icon('sparkles')}Contrôler les ${counts.unchecked || 0} non contrôlés</button></form></div></div>
 <div class="panel flush"><div class="table-tools"><nav class="segments">${seg.map(([k, l, n]) => `<a href="${k === 'todo' ? qs({ view: 'todo' }) : k ? qs({ client: k.slice(2) }) : qs({})}" class="${cur === k ? 'on' : ''}">${l}${n != null ? `<span>${n}</span>` : ''}</a>`).join('')}</nav>
 <div class="filter">${icon('search')}<input data-filter="table.data tbody tr" placeholder="Filtrer…" value="${esc(q || '')}"></div></div>
-${posts.length ? postsTable(posts) : empty('posts', 'Aucun post', 'Changez de filtre ou synchronisez Metricool.')}</div>`, flash, 'posts');
+${posts.length ? postsTable(posts, true) : empty('posts', 'Aucun post', 'Changez de période ou de filtre, ou synchronisez Metricool.')}</div>
+<script>function updSel(){const n=document.querySelectorAll('input[name=ids]:checked').length;document.getElementById('sel-n').textContent=n;document.getElementById('sel-btn').style.display=n?'':'none'}</script>`, flash, 'posts');
 }
 
 const VERDICT = { refuse: ['Refusé', 'rouge'], modifs: ['Modifs demandées', 'jaune'], valide: ['Validé', 'vert'], commentaire: ['Commentaire', 'gris'] };
@@ -411,4 +424,53 @@ export function accountPage({ user, error, flash }) {
 <label>Nouveau mot de passe (10 caractères min.)<input type="password" name="password" minlength="10" required autocomplete="new-password"></label>
 <label>Confirmer<input type="password" name="password2" minlength="10" required autocomplete="new-password"></label>
 <button class="btn primary">Changer le mot de passe</button></form></div>`, flash, 'account');
+}
+
+/** Markdown léger (titres, gras, listes, liens internes ou https) pour les réponses de Lynx. */
+export function md(src) {
+  const inline = (t) => esc(t)
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\[([^\]]+)\]\(((?:\/|https:\/\/)[^)\s]+)\)/g, (m, l, u) => `<a href="${u}"${u.startsWith('/') ? '' : ' target="_blank" rel="noopener"'}>${l}</a>`);
+  const out = []; let list = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const raw of String(src || '').split('\n')) {
+    const line = raw.trimEnd();
+    let m;
+    if (!line.trim()) { close(); continue; }
+    if ((m = line.match(/^(#{1,4})\s+(.*)/))) { close(); out.push(`<h${Math.min(6, m[1].length + 2)}>${inline(m[2])}</h${Math.min(6, m[1].length + 2)}>`); continue; }
+    if ((m = line.match(/^\s*[-*•]\s+(.*)/))) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push(`<li>${inline(m[1])}</li>`); continue; }
+    if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== 'ol') { close(); out.push('<ol>'); list = 'ol'; } out.push(`<li>${inline(m[1])}</li>`); continue; }
+    if (/^---+$/.test(line.trim())) { close(); out.push('<hr>'); continue; }
+    close(); out.push(`<p>${inline(line)}</p>`);
+  }
+  close();
+  return out.join('');
+}
+
+const LYNX_SUGGESTIONS = [
+  'Vérifie tous les posts de cette semaine et dis-moi lesquels revoir avant envoi',
+  'Contrôle les posts de la semaine prochaine qui ne sont pas encore contrôlés',
+  'Résume les retours clients du mois et ce qu’on doit en retenir',
+  'Quels clients ont le plus de posts refusés ou en attente ce mois-ci ?',
+];
+
+/** Lynx, l'assistant IA : conversations, chat et suggestions. */
+export function lynxPage({ user, convs, conv, msgs, jobs, prompt, flash }) {
+  const running = jobs.some((j) => j.status === 'running');
+  const input = `<form method="post" action="/lynx/send" class="lynx-input" data-busy="Lynx réfléchit…">${conv ? `<input type="hidden" name="c" value="${conv.id}">` : ''}
+<textarea name="text" rows="2" placeholder="Demandez à Lynx : « vérifie les posts de cette semaine »…" required ${running ? 'disabled' : ''} onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();this.form.requestSubmit()}">${esc(prompt || conv?.draft || '')}</textarea>
+<button class="btn primary" ${running ? 'disabled' : ''}>${icon('send')}</button></form>`;
+  const welcome = `<div class="lynx-welcome"><div class="lynx-logo">${icon('lynx')}</div><h1>Lynx</h1><p class="muted">L’œil de l’agence. Lynx contrôle les posts, lit les retours clients et ce qu’on sait de chaque client, puis vous dit quoi revoir.</p>
+<div class="lynx-sugg">${LYNX_SUGGESTIONS.map((q) => `<form method="post" action="/lynx/send" data-busy="Envoi…"><input type="hidden" name="text" value="${esc(q)}"><button class="sugg">${icon('sparkles')}<span>${esc(q)}</span></button></form>`).join('')}</div></div>`;
+  return layout('Lynx', user, `<div class="lynx">
+<aside class="lynx-side"><a class="btn primary block" href="/lynx">${icon('plus')}Nouvelle conversation</a>
+<div class="nav-label dark">Conversations</div><ul>${convs.map((c) => `<li class="${conv?.id === c.id ? 'on' : ''}"><a href="/lynx?c=${c.id}"><span>${esc(c.title || 'Sans titre')}</span><small>${when(c.updated_at)}</small></a></li>`).join('') || '<li class="muted small">Aucune conversation.</li>'}</ul></aside>
+<section class="lynx-main">${conv ? `<div class="lynx-head"><h2>${icon('lynx')}${esc(conv.title || 'Conversation')}</h2><form method="post" action="/lynx/${conv.id}/delete" onsubmit="return confirm('Supprimer cette conversation ?')"><button class="icon-btn sm" title="Supprimer">${icon('x')}</button></form></div>` : ''}
+<div class="lynx-thread" id="thread">${conv ? msgs.map((m) => m.role === 'user' ? `<div class="msg me"><div class="bubble">${esc(m.text)}</div></div>`
+    : `<div class="msg bot"><span class="bot-av">${icon('lynx')}</span><div class="bubble">${m.tools?.length ? `<div class="tools">${m.tools.map((t) => `<span class="chip sm">${icon('check')}${esc(t)}</span>`).join('')}</div>` : ''}<div class="md">${md(m.text) || '<p class="muted">…</p>'}</div></div></div>`).join('')
+    + (running ? `<div class="msg bot"><span class="bot-av">${icon('lynx')}</span><div class="bubble typing"><span></span><span></span><span></span></div></div>` : '')
+    + (conv.error ? `<div class="alert error">${icon('alert')}Lynx n’a pas pu répondre : ${esc(conv.error)}. Votre message est remis dans la zone de saisie.</div>` : '') : welcome}</div>
+${input}<p class="lynx-note muted small">Lynx contrôle et recommande, il ne modifie rien dans Metricool. Les contrôles lancés coûtent environ 40 s par post.</p></section></div>
+${jobsPanel(jobs.filter((j) => j.status !== 'done'))}<script>const t=document.getElementById('thread');if(t)t.scrollTop=t.scrollHeight</script>`, flash, 'lynx');
 }
