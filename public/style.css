@@ -572,3 +572,10 @@ body.public{background:var(--bg)}
 .shoot-table .ck{width:24px;font-size:16px;color:#94a3b8}
 @media print{.shoot{break-inside:avoid}}
 .shoot-table th{text-align:left}
+.ideas-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.idea-card{border:1px solid var(--line,#e2e8f0);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:6px;background:#fff}
+.idea-card.done{opacity:.6}
+.idea-card h3{font-size:14px;margin:2px 0}
+.idea-card p{margin:0;font-size:13px}
+.idea-card small{display:block;font-size:12px}
+.idea-top{display:flex;gap:6px;flex-wrap:wrap;align-items:center}

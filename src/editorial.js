@@ -270,3 +270,31 @@ export async function shootBrief({ brand, profile, posts }) {
   check(r);
   return r.parsed_output;
 }
+
+// ---------------------------------------------------------------------------
+// Banque d'idées : 10 idées de posts par client et par semaine.
+const IDEAS_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['idees'],
+  properties: { idees: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['titre', 'accroche', 'format', 'reseau', 'type_contenu', 'visuel', 'pourquoi'],
+    properties: { titre: { type: 'string' }, accroche: { type: 'string', description: 'Première ligne de la légende, prête à l’emploi' },
+      format: { type: 'string', enum: FORMATS }, reseau: { type: 'string' }, type_contenu: { type: 'string', enum: TYPES_CONTENU },
+      visuel: { type: 'string', description: 'Ce que montre le visuel, en une phrase' }, pourquoi: { type: 'string', description: 'Pourquoi ça marcherait pour ce client (historique, saison, tendance)' } } } } },
+};
+export async function generateIdeas({ brand, profile, insight, learnings, seasons, recent, networks }) {
+  if (AI_DEMO) {
+    const base = [['Avant / après en 10 secondes', 'reel', 'inspiration'], ['La question de la semaine', 'post', 'engagement'], ['Une journée avec l’équipe', 'reel', 'coulisses'], ['Le chiffre qui surprend', 'carrousel', 'information'],
+      ['Avis client en vidéo', 'reel', 'preuve_sociale'], ['Offre de la semaine', 'post', 'promo'], ['3 erreurs à éviter', 'carrousel', 'information'], ['Sondage en story', 'story', 'engagement'], ['Le produit vu de près', 'post', 'inspiration'], ['Les coulisses d’une commande', 'reel', 'coulisses']];
+    return base.map(([titre, format, type_contenu], i) => ({ titre, accroche: `${titre} : mode démo, accroche d’exemple.`, format, reseau: networks[i % networks.length] || 'instagram', type_contenu, visuel: 'Visuel lumineux, sujet centré.', pourquoi: 'Mode démo.' }));
+  }
+  const fiche = ['identite', 'cible', 'ton', 'piliers', 'interdits'].map((k) => (profile?.[k] ? `- ${k} : ${profile[k]}` : '')).filter(Boolean).join('\n') || '(fiche vide)';
+  const r = await call({
+    model: MODEL, max_tokens: 10000,
+    system: "Tu es le meilleur community manager de France. Propose 10 idées de posts nouvelles et concrètes pour la semaine à venir pour ce client : variées (formats, types de contenu), adaptées à son secteur, à ce qui a marché dans son historique, aux temps forts proches et aux tendances actuelles des réseaux. Pas de redite des posts récents. Respecte les interdits de la fiche. En français.",
+    output_config: { effort: 'low', format: betaJSONSchemaOutputFormat(IDEAS_SCHEMA) },
+    messages: [{ role: 'user', content: `CLIENT : ${brand.label}\nRÉSEAUX : ${networks.join(', ') || 'instagram'}\nFICHE :\n${fiche}\n\n`
+      + `CE QUI MARCHE (historique) :\n${insight ? JSON.stringify(insight).slice(0, 4000) : '(pas d’analyse)'}\n\nAPPRENTISSAGES :\n${learnings.map((l) => `- ${l.rule || l.text || ''}`).join('\n').slice(0, 2500) || '(aucun)'}\n\n`
+      + `TEMPS FORTS PROCHES :\n${seasons.map((s) => `- ${s}`).join('\n') || '(aucun)'}\n\nPOSTS RÉCENTS (ne pas répéter) :\n${recent.map((t) => `- ${String(t).slice(0, 120)}`).join('\n') || '(aucun)'}` }],
+  }, true);
+  check(r);
+  return r.parsed_output.idees.slice(0, 10);
+}

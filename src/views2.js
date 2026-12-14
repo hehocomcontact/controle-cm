@@ -355,3 +355,22 @@ ${pageHead(`Brief de tournage · ${esc(brand.label)}`, `${monthLabel(plan.month)
   `${t ? `<button class="btn" type="button" onclick="window.print()">${icon('download')}Imprimer / PDF</button>` : ''}${gen}`)}
 ${jobsPanel(jobs)}${body}`, flash, 'editorial');
 }
+
+// ---------------------------------------------------------------------------
+// Banque d'idées
+const ID_STATUS = { nouvelle: null, ajoutee: ['Dans le planning', 'vert'], ecartee: ['Écartée', 'gris'] };
+export function ideasPage({ user, brands, brand, banks, week, activeCount, flash, jobs }) {
+  const sel = `<form method="get" action="/idees" class="row-gap"><select name="brand" onchange="this.form.submit()"><option value="">Tous les clients</option>${brands.map((b) => `<option value="${esc(b.blog_id)}"${b.blog_id === brand ? ' selected' : ''}>${esc(b.label)}</option>`).join('')}</select></form>`;
+  const gen = brand ? `<form method="post" action="/idees/generer" data-busy="Génération…"><input type="hidden" name="blog_id" value="${esc(brand)}"><button class="btn primary">${icon('sparkles')}10 nouvelles idées</button></form>`
+    : `<form method="post" action="/idees/generer" data-busy="Lancement…" onsubmit="return confirm('Générer 10 idées pour chacun des ${activeCount} clients actifs ?')"><button class="btn">${icon('sparkles')}Générer pour les ${activeCount} clients actifs</button></form>`;
+  const card = (bank, x) => { const st = ID_STATUS[x.statut];
+    return `<article class="idea-card${x.statut !== 'nouvelle' ? ' done' : ''}"><div class="idea-top">${NET(x.reseau)}<span class="chip">${esc(x.format)}</span>${MIX[x.type_contenu] ? `<span class="chip"><i class="dot" style="background:${MIX[x.type_contenu][1]}"></i>${MIX[x.type_contenu][0]}</span>` : ''}${st ? `<span class="chip ${st[1]}">${st[0]}</span>` : ''}</div>
+<h3>${esc(x.titre)}</h3><p>${esc(x.accroche)}</p><small class="muted">${icon('image')} ${esc(x.visuel)}</small><small class="muted">${esc(x.pourquoi)}</small>
+${x.statut === 'nouvelle' ? `<div class="row-gap"><form method="post" action="/idees/${bank.id}/${x.i}"><button class="btn sm primary" name="action" value="planning">${icon('plus')}Ajouter au planning</button></form><form method="post" action="/idees/${bank.id}/${x.i}"><button class="btn sm ghost" name="action" value="ecarter">Écarter</button></form></div>`
+      : x.plan_id ? `<a class="small" href="/editorial/${x.plan_id}">Voir le planning →</a>` : ''}</article>`; };
+  const body = banks.length ? banks.map((b) => `<section class="panel"><div class="panel-head"><h2>${avatar(b.brand_label, 'xs')}${esc(b.brand_label)}</h2><span class="muted small">${b.week === week ? 'cette semaine' : `semaine du ${esc(b.week.slice(8, 10))}/${esc(b.week.slice(5, 7))}`} · ${b.data.filter((x) => x.statut === 'nouvelle').length} à trier</span>
+${brand ? '' : `<a class="btn sm ghost" href="/idees?brand=${encodeURIComponent(b.blog_id)}">Ouvrir</a>`}</div><div class="ideas-grid">${b.data.map((x) => card(b, x)).join('')}</div></section>`).join('')
+    : empty('Pas encore d’idées', brand ? 'Cliquez sur « 10 nouvelles idées » pour ce client.' : 'Chaque lundi matin, l’IA propose 10 idées par client actif. Vous pouvez aussi les générer maintenant.');
+  return layout('Banque d’idées', user, `${pageHead('Banque d’idées', '10 idées de posts par client et par semaine, nourries par l’historique, la fiche, les temps forts et les tendances. Ajoutez celles qui vous plaisent au planning du mois en un clic.', `${sel}${gen}`)}
+${jobsPanel(jobs)}${body}`, flash, 'idees');
+}

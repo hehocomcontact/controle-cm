@@ -10,10 +10,10 @@ import { db, now } from './db.js';
 import { updateScheduledPost, createDraftPost, fetchComments, COMMENT_NETWORKS } from './metricool.js';
 import { LIB_DIR, storeFile, videoThumb, fileFromUrl, downloadToLibrary, kindOf, isAllowed, describeAsset, proposePosts, generateImage, generateVideo, suggestReplies } from './studio.js';
 import { mediaBody, studioListPage, studioPage, seasonsPage, commentsPage, commentsList } from './views3.js';
-import { generateEditorial, regenerateItem, reviewFeed , checkTexts, applyFixes, shootBrief } from './editorial.js';
+import { generateEditorial, regenerateItem, reviewFeed , checkTexts, applyFixes, shootBrief, generateIdeas } from './editorial.js';
 import { generateStrategy, generateReport, periodStats } from './strategy.js';
 import { CRITERIA } from './criteria.js';
-import { controlPage, qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel, shootPage } from './views2.js';
+import { controlPage, qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel, shootPage, ideasPage } from './views2.js';
 import { FAL_KEY, FAL_MODELS, MEDIA_DIR, planRetouch, falEdit, verifyRetouch } from './retouch.js';
 import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetchPublished } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
@@ -1530,6 +1530,88 @@ app.post('/studio/:id/props/:i/:action', auth, sessionGuard, async (req, res) =>
 });
 
 // ---------- Temps forts ----------
+// ---------------------------------------------------------------------------
+// Banque d'idées : 10 idées par client et par semaine (auto le lundi matin + bouton).
+const weekOf = (d = new Date()) => { const x = new Date(d); x.setHours(12, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
+const activeBrandIds = (ids) => (ids.length ? db.prepare(`SELECT DISTINCT blog_id FROM posts WHERE blog_id IN (${ids.map(() => '?').join(',')}) AND publication_date >= ?`)
+  .all(...ids, new Date(Date.now() - 45 * 864e5).toISOString().slice(0, 10)).map((r) => r.blog_id) : []);
+async function ideasFor(brand, userId) {
+  const blogId = brand.blog_id;
+  const recent = db.prepare('SELECT text FROM posts WHERE blog_id = ? AND publication_date >= ? ORDER BY publication_date DESC LIMIT 25').all(blogId, new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10)).map((r) => r.text).filter(Boolean);
+  const idees = await generateIdeas({ brand, profile: getProfile(blogId), insight: latestInsight(blogId)?.data || null, learnings: activeLearnings(blogId).slice(0, 25),
+    seasons: upcomingSeasons(30).filter((e) => !e.sector || sectorsOf(brand).includes(e.sector)).map((e) => `${e.date.toISOString().slice(0, 10)} ${e.label}`), recent, networks: brandNets(brand) });
+  db.prepare('INSERT INTO idea_banks (blog_id, week, data, created_at, created_by) VALUES (?, ?, ?, ?, ?)').run(blogId, weekOf(), JSON.stringify(idees.map((x, i) => ({ ...x, i, statut: 'nouvelle' }))), now(), userId || null);
+  return idees.length;
+}
+function startIdeas(brands, userId, label) {
+  return startJob({ kind: 'ideas', label, userId, blogId: brands.length === 1 ? brands[0].blog_id : null, steps: brands.map((b) => b.label) }, async (job) => {
+    let ok = 0;
+    for (const [k, b] of brands.entries()) {
+      job.start(k);
+      try { const n = await ideasFor(b, userId); job.done(k, `${n} idées`); ok++; } catch (e) { job.set(k, 'error', String(e.message || e).slice(0, 160)); }
+    }
+    return { message: `Idées générées pour ${ok}/${brands.length} client(s).`, redirect: brands.length === 1 ? `/idees?brand=${encodeURIComponent(brands[0].blog_id)}` : '/idees' };
+  });
+}
+const getBank = (id) => { const r = db.prepare('SELECT * FROM idea_banks WHERE id = ?').get(id); return r ? { ...r, data: JSON.parse(r.data) } : null; };
+app.get('/idees', auth, (req, res) => {
+  const brands = visibleBrands(req.user); const ids = brands.map((b) => b.blog_id);
+  const brand = req.query.brand && ids.includes(String(req.query.brand)) ? String(req.query.brand) : null;
+  const scope = brand ? [brand] : ids;
+  const banks = scope.length ? db.prepare(`SELECT i.*, b.label AS brand_label FROM idea_banks i JOIN brands b ON b.blog_id = i.blog_id
+    WHERE i.id IN (SELECT MAX(id) FROM idea_banks WHERE blog_id IN (${scope.map(() => '?').join(',')}) GROUP BY blog_id) ORDER BY b.label`).all(...scope).map((r) => ({ ...r, data: JSON.parse(r.data) })) : [];
+  res.send(ideasPage({ user: req.user, brands, brand, banks, week: weekOf(), activeCount: activeBrandIds(ids).length, flash: res.locals.flash, jobs: recentJobs({ kinds: ['ideas'] }).filter((j) => !j.blog_id || ids.includes(j.blog_id)).slice(0, 3) }));
+});
+app.post('/idees/generer', auth, (req, res) => {
+  const ids = visibleBrands(req.user).map((b) => b.blog_id);
+  const one = req.body.blog_id ? String(req.body.blog_id) : null;
+  if (one && !ids.includes(one)) return res.status(404).send('Client introuvable');
+  const brands = (one ? [one] : activeBrandIds(ids)).map(getBrand).filter(Boolean);
+  if (!brands.length) { flash(req, 'Aucun client actif (aucun post sur les 45 derniers jours).'); return res.redirect('/idees'); }
+  if (!one && db.prepare("SELECT 1 FROM jobs WHERE kind = 'ideas' AND status = 'running'").get()) { flash(req, 'Une génération d’idées est déjà en cours.'); return res.redirect('/idees'); }
+  const jid = startIdeas(brands, req.user.id, one ? `Banque d'idées · ${brands[0].label}` : `Banque d'idées · ${brands.length} clients`);
+  res.redirect(`/idees${one ? `?brand=${encodeURIComponent(one)}&` : '?'}job=${jid}`);
+});
+app.post('/idees/:bank/:i', auth, (req, res) => {
+  const bank = getBank(req.params.bank); if (!bank || !canSee(req.user, bank.blog_id)) return res.status(404).send('Introuvable');
+  const idea = bank.data.find((x) => String(x.i) === req.params.i); if (!idea) return res.status(404).send('Idée introuvable');
+  const back = `/idees?brand=${encodeURIComponent(bank.blog_id)}`;
+  if (req.body.action === 'ecarter') { idea.statut = 'ecartee'; }
+  else if (req.body.action === 'planning') {
+    const brand = getBrand(bank.blog_id); const thisMonth = nextMonths(1)[0];
+    let row = db.prepare('SELECT id FROM editorial_plans WHERE blog_id = ? AND month >= ? ORDER BY month, id DESC LIMIT 1').get(bank.blog_id, thisMonth);
+    if (!row) {
+      const month = nextMonths(2)[new Date().getDate() > 20 ? 1 : 0];
+      const pid = db.prepare('INSERT INTO editorial_plans (blog_id, month, brief, data, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(bank.blog_id, month, 'Depuis la banque d’idées',
+        JSON.stringify({ strategie: 'Planning ouvert depuis la banque d’idées : complétez-le ou générez le mois complet.', piliers: [], temps_forts: [], posts: [], idees_bonus: [] }), now(), req.user.id).lastInsertRowid;
+      row = { id: pid };
+    }
+    const plan = getPlan(row.id); const taken = new Set(plan.data.posts.map((p) => p.date));
+    const [y, m] = plan.month.split('-').map(Number); const nDays = new Date(y, m, 0).getDate(); const today = new Date().toISOString().slice(0, 10);
+    let date = null; for (let d = 1; d <= nDays && !date; d++) { const k = `${plan.month}-${String(d).padStart(2, '0')}`; if (k > today && !taken.has(k)) date = k; }
+    date ||= `${plan.month}-${String(nDays).padStart(2, '0')}`;
+    const nets = brandNets(brand);
+    plan.data.posts.push({ id: Math.max(0, ...plan.data.posts.map((p) => Number(p.id) || 0)) + 1, statut: 'propose', date, heure: '12:00', reseau: nets.includes(idea.reseau) ? idea.reseau : (nets[0] || idea.reseau),
+      format: idea.format, pilier: idea.type_contenu, objectif: idea.type_contenu === 'promo' ? 'conversion' : 'engagement', type_contenu: idea.type_contenu, titre: idea.titre, texte: idea.accroche, brief_visuel: idea.visuel, pourquoi: idea.pourquoi });
+    plan.data.posts.sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure)); savePlan(plan);
+    idea.statut = 'ajoutee'; idea.plan_id = plan.id;
+    flash(req, `Idée ajoutée au planning ${periodLabel(plan.month)} (le ${date.slice(8, 10)}/${date.slice(5, 7)}, date modifiable).`);
+  }
+  db.prepare('UPDATE idea_banks SET data = ? WHERE id = ?').run(JSON.stringify(bank.data), bank.id);
+  res.redirect(back);
+});
+// Lundi entre 7 h et 9 h (Paris) : 10 idées pour chaque client actif qui n'en a pas encore cette semaine. IDEAS_AUTO=0 pour couper.
+function ideasWeekly() {
+  if (process.env.IDEAS_AUTO === '0') return;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', weekday: 'short', hour: '2-digit', hourCycle: 'h23' }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+  if (parts.weekday !== 'lun.' || Number(parts.hour) < 7 || Number(parts.hour) >= 9) return;
+  if (db.prepare("SELECT 1 FROM jobs WHERE kind = 'ideas' AND status = 'running'").get()) return;
+  const ids = activeBrandIds(db.prepare('SELECT blog_id FROM brands').all().map((r) => r.blog_id));
+  const todo = ids.filter((id) => !db.prepare('SELECT 1 FROM idea_banks WHERE blog_id = ? AND week = ?').get(id, weekOf())).map(getBrand).filter(Boolean);
+  if (todo.length) startIdeas(todo, null, `Banque d'idées de la semaine · ${todo.length} clients`);
+}
+setInterval(() => { try { ideasWeekly(); } catch (e) { console.error('idées', e.message); } }, 15 * 60 * 1000);
+
 app.get('/temps-forts', auth, (req, res) => {
   const brands = visibleBrands(req.user); const ids = brands.map((b) => b.blog_id);
   const ph = ids.map(() => '?').join(',') || "''";

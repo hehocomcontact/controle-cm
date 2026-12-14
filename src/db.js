@@ -83,6 +83,8 @@ addCol('posts', 'author', 'TEXT');
 addCol('posts', 'changed_at', 'TEXT');
 addCol('users', 'slack_webhook', 'TEXT');
 db.exec(`CREATE TABLE IF NOT EXISTS morning_sent (user_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, day));`);
+db.exec(`CREATE TABLE IF NOT EXISTS idea_banks (id INTEGER PRIMARY KEY, blog_id TEXT NOT NULL, week TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL, created_by INTEGER);
+CREATE INDEX IF NOT EXISTS idea_banks_blog ON idea_banks (blog_id, week);`);
 db.exec(`CREATE TABLE IF NOT EXISTS control_marks (
   id INTEGER PRIMARY KEY, post_id TEXT NOT NULL, item_key TEXT NOT NULL, action TEXT NOT NULL, -- corrige | ignore
   user_id INTEGER, created_at TEXT NOT NULL, UNIQUE(post_id, item_key));`);

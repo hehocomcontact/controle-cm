@@ -22,6 +22,11 @@ export const PROFILE_FIELDS = [
 
 const ASSET_V = process.env.SOURCE_COMMIT?.slice(0, 8) || Date.now().toString(36);
 const ICONS = {
+  bulb: '<path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V18h6v-1.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  recycle: '<path d="M7 19H4.8a1.8 1.8 0 0 1-1.6-2.7L7 10"/><path d="m11 19h8.2a1.8 1.8 0 0 0 1.6-2.7L18.9 13"/><path d="m14 16-3 3 3 3"/><path d="M8.3 13.4 7 10 3.6 11.3"/><path d="m9.3 5.6 1.1-1.9a1.8 1.8 0 0 1 3.1 0l3.4 6"/><path d="m13.4 9.9 3.5.9.9-3.5"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   home: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
   posts: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
   calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
@@ -69,7 +74,7 @@ export function layout(title, user, body, flash, active = '') {
   const b = user?.badges || {};
   const nav = [
     ['Pilotage', [['/', 'home', 'Tableau de bord', 'home', b.alerts], ['/lynx', 'lynx', 'Lynx', 'lynx'], ['/controle', 'check', 'Contrôle', 'controle', b.controle], ['/posts', 'posts', 'Posts', 'posts', b.todo], ['/planning', 'calendar', 'Planning', 'planning'], ['/stats', 'chart', 'Statistiques', 'stats']]],
-    ['Création', [['/editorial', 'pen', 'Planning éditorial IA', 'editorial'], ['/studio', 'sparkles', 'Studio', 'studio'], ['/temps-forts', 'bell', 'Temps forts', 'seasons']]],
+    ['Création', [['/editorial', 'pen', 'Planning éditorial IA', 'editorial'], ['/idees', 'bulb', 'Banque d’idées', 'idees'], ['/studio', 'sparkles', 'Studio', 'studio'], ['/temps-forts', 'bell', 'Temps forts', 'seasons']]],
     ['Clients', [['/clients', 'clients', 'Comptes clients', 'clients', b.feedback], ['/commentaires', 'message', 'Commentaires', 'comments', b.comments], ['/rapports', 'file', 'Rapports clients', 'reports'], ['/connaissance', 'brain', 'Connaissance IA', 'knowledge']]],
     ...(user?.role === 'admin' ? [['Administration', [['/admin/users', 'team', 'Équipe', 'team']]]] : []),
   ];
