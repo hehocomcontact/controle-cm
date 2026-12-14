@@ -457,7 +457,11 @@ export function accountPage({ user, error, flash }) {
 <label>Mot de passe actuel<input type="password" name="current" required autocomplete="current-password"></label>
 <label>Nouveau mot de passe (10 caractères min.)<input type="password" name="password" minlength="10" required autocomplete="new-password"></label>
 <label>Confirmer<input type="password" name="password2" minlength="10" required autocomplete="new-password"></label>
-<button class="btn primary">Changer le mot de passe</button></form></div>`, flash, 'account');
+<button class="btn primary">Changer le mot de passe</button></form>
+<form method="post" action="/account/slack" class="panel stack"><h2>Point du matin sur Slack</h2>
+<p class="small muted">Chaque jour ouvré vers 8h30, Control vous envoie vos points de contrôle urgents (fautes, erreurs, refus client) sur Slack. Créez un « Incoming Webhook » vers votre canal ou vos messages privés, puis collez son adresse ici. Laissez vide pour désactiver.</p>
+<label>Adresse du webhook Slack<input type="url" name="slack_webhook" value="${esc(user.slack_webhook || '')}" placeholder="https://hooks.slack.com/services/…" pattern="https://hooks\.slack\.com/.*"></label>
+<div class="row-gap"><button class="btn primary">Enregistrer</button><button class="btn" name="test" value="1">Envoyer un test maintenant</button></div></form></div>`, flash, 'account');
 }
 
 /** Markdown léger (titres, gras, listes, liens internes ou https) pour les réponses de Lynx. */

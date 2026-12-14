@@ -1813,6 +1813,43 @@ app.post('/invite/:token', (req, res) => {
 });
 
 // Mon compte : changer son mot de passe.
+// Point du matin : les points de contrôle urgents de chaque CM, envoyés sur son webhook Slack (jours ouvrés, 8h30 heure de Paris).
+function morningText(user) {
+  const items = controlIssues(user, { days: 7 }).items.filter((i) => i.level !== 'normale');
+  const urgent = items.filter((i) => i.level === 'urgent').length;
+  if (!items.length) return `☀️ Point du matin Control : rien d'urgent sur vos posts des 7 prochains jours. ${APP_URL}/controle`;
+  const cat = { faute: 'Faute', image: 'Image', texte: 'Texte', client: 'Client', non: 'Non contrôlé' };
+  return [`☀️ *Point du matin Control* : ${items.length} point(s) à reprendre, dont ${urgent} urgent(s).`,
+    ...items.slice(0, 8).map((i) => `• ${i.level === 'urgent' ? '🔴' : '🟠'} ${cat[i.cat]} · ${i.p.brand_label} · ${String(i.p.publication_date).slice(5, 16).replace('T', ' ')} : ${String(i.fix || i.text).slice(0, 120)} <${APP_URL}/posts/${encodeURIComponent(i.p.id)}|ouvrir>`),
+    `Tout voir : ${APP_URL}/controle`].join('\n');
+}
+async function sendSlack(url, text) {
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+  if (!r.ok) throw new Error(`Slack : HTTP ${r.status}`);
+}
+async function morningRound() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', weekday: 'short', hour: '2-digit', minute: '2-digit', year: 'numeric', month: '2-digit', day: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date()).map((x) => [x.type, x.value]));
+  const minutes = Number(parts.hour) * 60 + Number(parts.minute);
+  if (['sam.', 'dim.'].includes(parts.weekday) || minutes < 8 * 60 + 30 || minutes > 11 * 60) return;
+  const day = `${parts.year}-${parts.month}-${parts.day}`;
+  for (const u of db.prepare("SELECT * FROM users WHERE active = 1 AND slack_webhook LIKE 'https://hooks.slack.com/%'").all()) {
+    if (db.prepare('SELECT 1 FROM morning_sent WHERE user_id = ? AND day = ?').get(u.id, day)) continue;
+    try { await sendSlack(u.slack_webhook, morningText(u)); db.prepare('INSERT OR IGNORE INTO morning_sent (user_id, day) VALUES (?, ?)').run(u.id, day); }
+    catch (e) { console.error('point du matin', u.email, e.message); }
+  }
+}
+setInterval(() => morningRound().catch((e) => console.error('point du matin', e.message)), 10 * 60 * 1000);
+app.post('/account/slack', auth, async (req, res) => {
+  const url = String(req.body.slack_webhook || '').trim();
+  if (url && !/^https:\/\/hooks\.slack\.com\/[\w/-]+$/.test(url)) { flash(req, 'Adresse invalide : elle doit commencer par https://hooks.slack.com/'); return res.redirect('/account'); }
+  db.prepare('UPDATE users SET slack_webhook = ? WHERE id = ?').run(url || null, req.user.id);
+  if (req.body.test && url) {
+    try { await sendSlack(url, morningText({ ...req.user, slack_webhook: url })); flash(req, 'Test envoyé sur Slack.'); }
+    catch (e) { flash(req, `Envoi impossible : ${e.message}`); }
+  } else flash(req, url ? 'Point du matin activé.' : 'Point du matin désactivé.');
+  res.redirect('/account');
+});
 app.get('/account', auth, (req, res) => res.send(accountPage({ user: req.user, flash: res.locals.flash })));
 app.post('/account', auth, (req, res) => {
   const { current, password, password2 } = req.body;

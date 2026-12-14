@@ -81,6 +81,8 @@ addCol('posts', 'unread_notes', 'INTEGER NOT NULL DEFAULT 0');
 addCol('posts', 'public_url', 'TEXT');
 addCol('posts', 'author', 'TEXT');
 addCol('posts', 'changed_at', 'TEXT');
+addCol('users', 'slack_webhook', 'TEXT');
+db.exec(`CREATE TABLE IF NOT EXISTS morning_sent (user_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (user_id, day));`);
 db.exec(`CREATE TABLE IF NOT EXISTS control_marks (
   id INTEGER PRIMARY KEY, post_id TEXT NOT NULL, item_key TEXT NOT NULL, action TEXT NOT NULL, -- corrige | ignore
   user_id INTEGER, created_at TEXT NOT NULL, UNIQUE(post_id, item_key));`);
