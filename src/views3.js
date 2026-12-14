@@ -122,3 +122,22 @@ export function commentsPage({ user, comments, brands, brandFilter, counts, jobs
 <form method="post" action="/commentaires/sync" data-busy="Récupération…"><input type="hidden" name="brand" value="${esc(brandFilter || '')}"><button class="btn primary">${icon('refresh')}Récupérer les commentaires</button></form>`)}
 ${jobsPanel(jobs)}<section class="panel">${commentsList(comments, { showBrand: !brandFilter })}</section>`, flash, 'comments');
 }
+
+// ---------------------------------------------------------------------------
+// Recyclage des meilleurs posts
+export function recyclePage({ user, brands, brand, tops, known, flash, jobs }) {
+  const kn = Object.fromEntries(known.map((k) => [k.blog_id, k.created_at]));
+  const sel = `<form method="get" action="/recyclage" class="row-gap"><select name="brand" onchange="this.form.submit()"><option value="">Choisir un client…</option>${brands.map((b) => `<option value="${esc(b.blog_id)}"${b.blog_id === brand ? ' selected' : ''}>${esc(b.label)}${kn[b.blog_id] ? ' ✓' : ''}</option>`).join('')}</select></form>`;
+  const find = brand ? `<form method="post" action="/recyclage/chercher" data-busy="Recherche…"><input type="hidden" name="blog_id" value="${esc(brand)}"><button class="btn${tops ? '' : ' primary'}">${icon(tops ? 'refresh' : 'search')}${tops ? 'Mettre à jour' : 'Chercher les meilleurs posts (12 mois)'}</button></form>` : '';
+  const old = (d) => (Date.now() - new Date(d).getTime()) / 864e5;
+  const card = (p) => `<article class="recy-card">${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<div class="recy-noimg">pas de visuel</div>'}
+<div class="recy-body"><div class="idea-top"><span class="net net-${esc(p.network)}">${esc(p.network)}</span><span class="chip">${esc(p.type)}</span><span class="chip">${esc(p.date.slice(8, 10))}/${esc(p.date.slice(5, 7))}/${esc(p.date.slice(0, 4))}</span>${old(p.date) < 90 ? '<span class="chip jaune">récent</span>' : ''}</div>
+<b class="recy-score">${p.score} interactions${p.reach ? ` · ${p.reach} portée` : ''}</b><p>${esc(String(p.text).slice(0, 220))}${String(p.text).length > 220 ? '…' : ''}</p>
+<div class="row-gap">${p.recycled ? `<a class="btn sm" href="/studio/${p.recycled}">Voir la nouvelle version</a>` : ''}<form method="post" action="/recyclage/${encodeURIComponent(brand)}/${p.i}" data-busy="Recyclage…"><button class="btn sm${p.recycled ? ' ghost' : ' primary'}">${icon('recycle')}${p.recycled ? 'Recycler encore' : 'Recycler'}</button></form>${p.url ? `<a class="btn sm ghost" href="${esc(p.url)}" target="_blank" rel="noopener">${icon('external')}Original</a>` : ''}</div></div></article>`;
+  const body = !brand ? empty('Choisissez un client', 'L’outil retrouve ses 12 posts les plus performants des 12 derniers mois. « Recycler » reprend le visuel et demande à l’IA une nouvelle version (nouvel angle, nouveau texte) dans le studio.')
+    : !tops ? empty('Pas encore de classement', 'Cliquez sur « Chercher les meilleurs posts » : lecture des statistiques Metricool sur 12 mois.')
+    : tops.data.length ? `<p class="muted small">Classement du ${esc(new Date(tops.created_at).toLocaleDateString('fr-FR'))}. Les posts marqués « récent » ont moins de 3 mois : attendez un peu avant de les recycler.</p><div class="recy-grid">${tops.data.map(card).join('')}</div>`
+    : empty('Aucun post publié trouvé', 'Metricool ne renvoie pas de statistiques sur 12 mois pour ce client.');
+  return layout('Recyclage', user, `${pageHead('Recyclage des meilleurs posts', 'Ce qui a le mieux marché mérite une seconde vie : nouvel angle, nouveau texte, même recette.', `${sel}${find}`)}
+${jobsPanel(jobs)}${body}`, flash, 'recyclage');
+}

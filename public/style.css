@@ -579,3 +579,10 @@ body.public{background:var(--bg)}
 .idea-card p{margin:0;font-size:13px}
 .idea-card small{display:block;font-size:12px}
 .idea-top{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.recy-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+.recy-card{border:1px solid var(--line,#e2e8f0);border-radius:12px;overflow:hidden;background:#fff;display:flex;flex-direction:column}
+.recy-card img,.recy-noimg{width:100%;aspect-ratio:4/5;object-fit:cover;background:#f1f5f9}
+.recy-noimg{display:flex;align-items:center;justify-content:center;color:#94a3b8;font-size:13px;aspect-ratio:3/1}
+.recy-body{padding:12px;display:flex;flex-direction:column;gap:6px}
+.recy-body p{margin:0;font-size:13px}
+.recy-score{font-size:13px;color:#059669}

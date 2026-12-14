@@ -9,7 +9,7 @@ import multer from 'multer';
 import { db, now } from './db.js';
 import { updateScheduledPost, createDraftPost, fetchComments, COMMENT_NETWORKS } from './metricool.js';
 import { LIB_DIR, storeFile, videoThumb, fileFromUrl, downloadToLibrary, kindOf, isAllowed, describeAsset, proposePosts, generateImage, generateVideo, suggestReplies } from './studio.js';
-import { mediaBody, studioListPage, studioPage, seasonsPage, commentsPage, commentsList } from './views3.js';
+import { mediaBody, studioListPage, studioPage, seasonsPage, commentsPage, commentsList, recyclePage } from './views3.js';
 import { generateEditorial, regenerateItem, reviewFeed , checkTexts, applyFixes, shootBrief, generateIdeas } from './editorial.js';
 import { generateStrategy, generateReport, periodStats } from './strategy.js';
 import { CRITERIA } from './criteria.js';
@@ -1435,6 +1435,54 @@ async function runStudio({ blogId, theme, count, assetIds, useLibrary, date, uid
   rep('visuels', made ? 'done' : 'skip', made ? `${made} visuel(s) créé(s)` : FAL_KEY ? 'aucun visuel à créer' : 'clé fal.ai absente');
   return db.prepare('INSERT INTO studio_sessions (blog_id, theme, data, created_at, created_by) VALUES (?, ?, ?, ?, ?)').run(blogId, theme || null, JSON.stringify({ propositions: props }), now(), uid).lastInsertRowid;
 }
+
+// ---------- Recyclage des meilleurs posts ----------
+db.exec('CREATE TABLE IF NOT EXISTS recycle_tops (blog_id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL)');
+const getTops = (blogId) => { const r = db.prepare('SELECT * FROM recycle_tops WHERE blog_id = ?').get(blogId); return r ? { ...r, data: JSON.parse(r.data) } : null; };
+app.get('/recyclage', auth, (req, res) => {
+  const brands = visibleBrands(req.user); const ids = brands.map((b) => b.blog_id);
+  const brand = req.query.brand && ids.includes(String(req.query.brand)) ? String(req.query.brand) : null;
+  const known = ids.length ? db.prepare(`SELECT blog_id, created_at FROM recycle_tops WHERE blog_id IN (${ids.map(() => '?').join(',')})`).all(...ids) : [];
+  res.send(recyclePage({ user: req.user, brands, brand, tops: brand ? getTops(brand) : null, known, flash: res.locals.flash,
+    jobs: recentJobs({ kinds: ['recycle_find', 'recycle'] }).filter((j) => ids.includes(j.blog_id) && (!brand || j.blog_id === brand)).slice(0, 3) }));
+});
+app.post('/recyclage/chercher', auth, (req, res) => {
+  const blogId = String(req.body.blog_id || ''); const brand = getBrand(blogId);
+  if (!brand || !canSee(req.user, blogId)) return res.status(404).send('Client introuvable');
+  const jid = startJob({ kind: 'recycle_find', label: `Meilleurs posts 12 mois · ${brand.label}`, blogId, userId: req.user.id, steps: ['Posts publiés et statistiques (Metricool)', 'Classement'] }, async (job) => {
+    job.start(0);
+    const { posts, errors } = await fetchPublished(brand, 12, (net, type, n) => job.start(0, `${net}/${type} : ${n < 0 ? 'indisponible' : n}`));
+    job.done(0, `${posts.length} post(s) publié(s)${errors.length ? ` · ${errors.length} source(s) indisponible(s)` : ''}`);
+    job.start(1);
+    const score = (p) => Number(p.engagement) || Number(p.interactions) || 0;
+    const top = posts.filter((p) => score(p) > 0 && (p.text || p.image)).sort((a, b) => score(b) - score(a)).slice(0, 12)
+      .map((p, i) => ({ i, network: p.network, type: p.type, date: p.date, text: p.text, url: p.url, image: p.image, score: score(p),
+        reach: p.metrics?.reach ?? p.metrics?.impressions ?? null, metrics: p.metrics }));
+    db.prepare('INSERT INTO recycle_tops (blog_id, data, created_at) VALUES (?, ?, ?) ON CONFLICT(blog_id) DO UPDATE SET data = excluded.data, created_at = excluded.created_at').run(blogId, JSON.stringify(top), now());
+    job.done(1, `${top.length} post(s) retenus`);
+    return { redirect: `/recyclage?brand=${encodeURIComponent(blogId)}` };
+  });
+  res.redirect(`/recyclage?brand=${encodeURIComponent(blogId)}&job=${jid}`);
+});
+app.post('/recyclage/:blogId/:i', auth, (req, res) => {
+  const blogId = req.params.blogId; const brand = getBrand(blogId);
+  if (!brand || !canSee(req.user, blogId)) return res.status(404).send('Client introuvable');
+  const tops = getTops(blogId); const p = tops?.data.find((x) => String(x.i) === req.params.i); if (!p) return res.status(404).send('Post introuvable');
+  const uid = req.user.id;
+  const jid = startJob({ kind: 'recycle', label: `Recyclage · ${brand.label}`, blogId, userId: uid, steps: ['Reprise du visuel dans la médiathèque', 'Nouvelle version par l’IA', 'Création des visuels manquants (fal.ai)'] }, async (job) => {
+    job.start(0); let aid = null;
+    if (p.image && /^https:\/\//.test(p.image)) {
+      try { const stored = await downloadToLibrary(blogId, p.image); aid = Number(await registerFile(blogId, stored, `Recyclage ${p.date.slice(0, 10)}`, uid, 'recyclage')); await describeAndSave(aid).catch(() => {}); job.done(0, 'visuel repris'); }
+      catch (e) { job.set(0, 'skip', `visuel non récupérable : ${e.message.slice(0, 80)}`); }
+    } else job.set(0, 'skip', 'pas de visuel');
+    const theme = `Recyclage d'un post qui a très bien marché (${p.date.slice(0, 10)}, ${p.network}, ${p.score} interactions) : « ${String(p.text).slice(0, 400)} ». Reprends l'idée avec un nouvel angle et un texte entièrement neuf, sans copier l'ancien${aid ? ', en réutilisant ce visuel ou en proposant un nouveau cadrage' : ''}.`;
+    const keys = { ia: 1, visuels: 2 };
+    const sid = await runStudio({ blogId, theme, count: 1, assetIds: aid ? [aid] : [], useLibrary: !aid, uid, rep: (k, st, d) => job.set(keys[k], st, d) });
+    const fresh = getTops(blogId); const x = fresh?.data.find((y) => y.i === p.i); if (x) { x.recycled = sid; db.prepare('UPDATE recycle_tops SET data = ? WHERE blog_id = ?').run(JSON.stringify(fresh.data), blogId); }
+    return { redirect: `/studio/${sid}` };
+  });
+  res.redirect(`/recyclage?brand=${encodeURIComponent(blogId)}&job=${jid}`);
+});
 
 app.get('/studio', auth, (req, res) => {
   const brands = visibleBrands(req.user); const ids = brands.map((b) => b.blog_id);
