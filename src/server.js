@@ -254,7 +254,7 @@ function controlIssues(user, { scope, days = 14 } = {}) {
       // Une info absente de la fiche client n'est pas une erreur du post (on complète la fiche, pas le post).
       if (c.status === 'ameliorer' && /(n'est|ne sont) pas (définie?s?|précisée?s?|renseignée?s?) dans la fiche|la fiche ne (précise|définit|mentionne)|aucune cible n'est définie/i.test(why.replace(/’/g, "'"))) continue;
       const base = c.status === 'pas_bon' ? (crit[c.id]?.blocking ? 3 : 2) : (cat === 'faute' ? 2 : 0);
-      add(cat, base, c.explication || crit[c.id]?.label || '', c.correction || '', crit[c.id]?.label || c.id, c.id);
+      add(cat, base, c.explication || crit[c.id]?.label || '', c.correction || '', crit[c.id]?.short || crit[c.id]?.label || c.id, c.id);
     }
   }
   for (const it of items) it.level = it.prio >= 5 ? 'urgent' : it.prio >= 3 ? 'haute' : 'normale';
