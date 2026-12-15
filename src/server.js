@@ -104,6 +104,11 @@ app.post('/logout', (req, res) => { req.session = null; res.redirect('/login'); 
 
 // ---------- Données partagées ----------
 const getBrand = (blogId) => db.prepare('SELECT * FROM brands WHERE blog_id = ?').get(blogId);
+// Les contrôles faits en mode démo (avant le branchement de la clé IA) sont fictifs (« coussins de la banquette »…) : on les efface pour que les posts soient recontrôlés pour de vrai.
+if (!AI_DEMO) {
+  const fake = db.prepare("SELECT COUNT(*) n FROM analyses WHERE model = 'démo'").get().n;
+  if (fake) { db.prepare("DELETE FROM analyses WHERE model = 'démo'").run(); console.log(`${fake} contrôle(s) fictif(s) du mode démo supprimé(s)`); }
+}
 const getProfile = (blogId) => JSON.parse(db.prepare('SELECT data FROM client_profiles WHERE blog_id = ?').get(blogId)?.data || '{}');
 const saveProfile = (blogId, data, userId) => db.prepare(`INSERT INTO client_profiles (blog_id, data, updated_at, updated_by) VALUES (?, ?, ?, ?)
   ON CONFLICT(blog_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, updated_by = excluded.updated_by`).run(blogId, JSON.stringify(data), now(), userId);

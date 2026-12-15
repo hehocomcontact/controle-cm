@@ -73,6 +73,7 @@ Méthode :
 
 Calibrage :
 - Les choix de style cohérents avec le métier et l'habitude du client sont OK (lumière chaude en restauration, dressage volontairement généreux, ambiance sombre assumée d'un bar, flou d'arrière-plan voulu…). Ne pénalise que ce qu'un client exigeant remarquerait ou que sa fiche / son historique interdit.
+- Juge uniquement ce qui est réellement visible ou écrit dans CE post. Ne signale jamais un défaut que tu ne vois pas. Un critère qui ne s'applique pas au post (pas de décor ni d'objets mis en scène, pas de texte incrusté, pas de logo attendu, etc.) est "na".
 - "pas_bon" = défaut objectif visible ou contraire à la fiche / aux refus passés. "ameliorer" = acceptable mais une retouche simple rendrait le post meilleur. "ok" = rien à redire. "na" = sans objet.
 - Si une information de la fiche manque, le critère concerné est "na" (pas "ameliorer") : tu ne pénalises pas le post pour une fiche incomplète. Tu le signales UNE seule fois dans infos_manquantes.
 - Évalue chaque critère de la checklist, une entrée par identifiant. Explications courtes, factuelles et localisées (« visuel 2, en bas à gauche : prise électrique visible »).

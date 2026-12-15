@@ -9,7 +9,7 @@ export const CATEGORIES = {
 
 export const CRITERIA = [
   { id: 'V1', cat: 'visuel', blocking: true, label: 'Image nette, bien exposée, ni pixelisée ni déformée' },
-  { id: 'V2', cat: 'visuel', blocking: true, label: 'Mise en scène soignée : objets alignés (coussins, couverts, chaises), pas de désordre, plis ou taches' },
+  { id: 'V2', cat: 'visuel', blocking: true, label: 'Mise en scène soignée : rien de désordonné, mal placé, froissé ou taché dans le décor' },
   { id: 'V3', cat: 'visuel', blocking: false, label: 'Cadrage et horizon droits, sujet lisible au format du réseau' },
   { id: 'V4', cat: 'visuel', blocking: true, label: 'Aucun élément parasite (personne reconnaissable non autorisée, marque concurrente, déchet, reflet)' },
   { id: 'V5', cat: 'visuel', blocking: true, label: 'Texte incrusté lisible, sans faute, contraste suffisant' },
