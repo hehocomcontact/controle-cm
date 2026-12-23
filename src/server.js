@@ -19,6 +19,8 @@ import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetch
 import { AI_DEMO, analyzePost } from './analyze.js';
 import { researchProfile, learnHistory, learnFromFeedback } from './insights.js';
 import { runLynx, toolLabel, lastText } from './lynx.js';
+import { syncAllPe } from './pesync.js';
+import { registerPe } from './pe-routes.js';
 import { startJob, jobView, getJob, recentJobs, runningJob } from './jobs.js';
 import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, planningPage, statsPage, homePage, searchPage, lynxPage, knowledgePage, PROFILE_FIELDS, POST_STATUS, CLIENT_STATUS } from './views.js';
 
@@ -706,7 +708,7 @@ app.post('/sync', auth, (req, res) => {
       catch (e) { errors++; job.fail(idx[i], e.message.slice(0, 120)); }
     }
     if (fb) { const k = job.add('Apprentissage des nouveaux retours client'); job.start(k); const l = await learnPending(); job.done(k, `${l} enseignement(s) ajouté(s)`); }
-    setTimeout(() => startAutoRecheck(req.user.id), 0);
+    setTimeout(() => { startAutoRecheck(req.user.id); syncAllPe(); }, 0);
     return { message: `${n} post(s) synchronisé(s), ${fb} nouveau(x) retour(s) client${errors ? `, ${errors} client(s) en erreur` : ''}.` };
   });
   res.redirect(backTo(req, '/posts' + (req.body.brand ? `?brand=${encodeURIComponent(req.body.brand)}` : ''), `job=${id}`));
@@ -2191,11 +2193,13 @@ app.post('/account', auth, (req, res) => {
   res.redirect('/account');
 });
 
+registerPe(app, { auth, role, flash, visibleBrands });
+
 app.get('/health', (req, res) => res.json({ ok: true, metricool: DEMO ? 'demo' : 'api', ai: AI_DEMO ? 'demo' : 'claude', images: process.env.FAL_KEY ? 'fal' : 'absent' }));
 
 // Synchronisation automatique toutes les 15 minutes.
 const SYNC_MIN = Number(process.env.SYNC_INTERVAL_MINUTES || 15);
-if (SYNC_MIN > 0) setInterval(() => syncAll().then(() => learnPending()).then(() => startAutoRecheck()).catch((e) => console.error('sync', e.message)), SYNC_MIN * 60 * 1000);
+if (SYNC_MIN > 0) setInterval(() => syncAll().then(() => learnPending()).then(() => startAutoRecheck()).catch((e) => console.error('sync', e.message)).then(() => syncAllPe()), SYNC_MIN * 60 * 1000);
 
 const port = Number(process.env.PORT || 3000);
 app.listen(port, () => {
