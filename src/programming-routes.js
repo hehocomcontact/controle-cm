@@ -1,11 +1,11 @@
 // Écrans et actions « Programmation » : lots de posts à envoyer dans Metricool, responsable de chaque post,
 // date et passage de brouillon à programmé.
 import { db, now } from './db.js';
-import { createPost, fetchPost, updateScheduledPost, storePosts, syncPosts, DEMO } from './metricool.js';
+import { createPost, fetchPost, fetchApprovalConfig, sendToReview, updateScheduledPost, storePosts, syncPosts, DEMO } from './metricool.js';
 import { startJob, recentJobs, runningJob } from './jobs.js';
 import { isAllowed, storeFile } from './studio.js';
 import { cleanNetwork, cleanFormat, checkRow, buildPost, matchMedia, readPasted, validDate, validTime, localNow } from './programming.js';
-import { programmingListPage, programmingPage } from './views4.js';
+import { programmingListPage, programmingPage, reviewPage } from './views4.js';
 import fs from 'node:fs';
 
 db.exec(`
@@ -217,11 +217,13 @@ export function registerProgramming(app, { auth, upload, flash, backTo, visibleB
     res.redirect(back);
   });
 
+  const isOut = (raw) => (raw.providers || []).some((x) => ['PUBLISHED', 'PUBLISHING', 'AWAITING_CONFIRMATION'].includes(x.status));
+
   /** Change la date et/ou l'état d'un post dans Metricool, à partir de sa version la plus récente. */
   async function reschedule(post, { date, heure, action }, uid) {
     const brand = getBrand(post.blog_id);
     const raw = structuredClone(await fetchPost(post.blog_id, post.id)); if (!raw) throw new Error('Post introuvable dans Metricool, resynchronisez.');
-    if ((raw.providers || []).some((x) => x.status && x.status !== 'PENDING')) throw new Error('Ce post est déjà publié ou en cours de publication.');
+    if (isOut(raw)) throw new Error('Ce post est déjà publié ou en cours de publication.');
     const cur = String(raw.publicationDate?.dateTime || ''); const next = date ? `${date}T${heure}:00` : cur;
     const publishes = action === 'programmer' || (action !== 'brouillon' && !raw.draft);
     if (publishes && next.slice(0, 16) <= localNow(brand.timezone)) throw new Error('La date est déjà passée.');
@@ -249,6 +251,65 @@ export function registerProgramming(app, { auth, upload, flash, backTo, visibleB
       flash(req, DEMO ? 'Mode démo : rien n’a été envoyé à Metricool.' : action === 'programmer' ? 'Post programmé dans Metricool.' : action === 'brouillon' ? 'Post repassé en brouillon.' : 'Date mise à jour dans Metricool.');
     } catch (e) { flash(req, `Échec : ${e.message.slice(0, 200)}`); }
     res.redirect(here);
+  });
+
+  // ---------- Envoi en validation client ----------
+  const reviewable = (user, ids) => list(ids).slice(0, 60).map((id) => visiblePost(user, id)).filter((p) => p && ['aucun', 'brouillon', 'refuse', 'attente'].includes(p.client_status));
+  app.get('/validation', auth, async (req, res) => {
+    const posts = reviewable(req.user, req.query.ids); const from = /^\/(posts|programmation)/.test(req.query.back || '') ? req.query.back : '/posts';
+    if (!posts.length) { flash(req, 'Aucun post à envoyer en validation dans la sélection.'); return res.redirect(from); }
+    const groups = await Promise.all([...new Set(posts.map((p) => p.blog_id))].map(async (blogId) => {
+      const g = { brand: getBrand(blogId), posts: posts.filter((p) => p.blog_id === blogId) };
+      try { const c = await fetchApprovalConfig(blogId); return { ...g, config: c, error: !c.possibleReviewers?.length ? 'Aucun relecteur sur ce client : ajoutez-le une première fois dans Metricool.' : !c.approvalCriteria ? 'Règle de validation non définie : faites un premier envoi depuis Metricool.' : '' }; }
+      catch (e) { return { ...g, error: e.message.slice(0, 200) }; }
+    }));
+    res.send(reviewPage({ user: req.user, groups, back: from, demo: DEMO, flash: res.locals.flash }));
+  });
+
+  app.post('/validation', auth, (req, res) => {
+    req.body.back = req.body.retour;
+    const blogId = String(req.body.blog_id || ''); const uid = req.user.id;
+    const posts = reviewable(req.user, req.body.ids).filter((p) => p.blog_id === blogId); const chosen = list(req.body.reviewers).map(String);
+    if (!posts.length || !chosen.length) { flash(req, posts.length ? 'Choisissez au moins un relecteur.' : 'Aucun post à envoyer en validation.'); return res.redirect('/posts'); }
+    const brand = getBrand(blogId); const mail = req.body.mail === '1';
+    const jid = startJob({ kind: 'programming_send', label: `Envoi en validation · ${posts.length} post(s) · ${brand.label}`, blogId, userId: uid, steps: ['Lecture des posts dans Metricool', 'Envoi aux relecteurs', 'Vérification'] }, async (job) => {
+      job.start(0);
+      const config = await fetchApprovalConfig(blogId);
+      const reviewers = (config.possibleReviewers || []).filter((r) => chosen.includes(r.mail));
+      if (!reviewers.length || !config.approvalCriteria) throw new Error('Relecteurs ou règle de validation introuvables dans Metricool.');
+      const before = [], left = [];
+      for (const p of posts) {
+        const raw = await fetchPost(blogId, p.id);
+        if (isOut(raw) || String(raw.publicationDate?.dateTime || '').slice(0, 16) <= localNow(brand.timezone)) left.push(p.id); else before.push(raw);
+      }
+      if (!before.length) throw new Error('Ces posts sont déjà publiés ou leur date est passée.');
+      job.done(0, `${before.length} post(s)${left.length ? `, ${left.length} écarté(s) (publiés ou date passée)` : ''}`);
+      job.start(1);
+      // Même si l'envoi échoue, on vérifie ensuite l'état réel de chaque post.
+      const failure = await sendToReview(blogId, {
+        approvalStatus: 'pending', approvalCriteria: config.approvalCriteria, sendMailToReviewers: mail, saveData: false,
+        ...(config.anonymousReviewerLanguage ? { anonymousReviewerLanguage: config.anonymousReviewerLanguage } : {}),
+        approvalEvents: reviewers.map((r) => ({ reviewerMail: r.mail, status: 'pending', ...(r.agencyUserId ? { reviewerAgencyUserId: r.agencyUserId } : r.userId ? { reviewerId: r.userId } : {}) })),
+      }, before.map((raw) => (raw.draft ? { ...raw, draft: false, autoPublish: true } : raw))).then(() => null, (e) => e);
+      if (failure) job.fail(1, failure.message.slice(0, 140)); else job.done(1, `${reviewers.length} relecteur(s)${mail ? ', email envoyé par Metricool' : ', sans email'}`);
+      job.start(2);
+      if (DEMO) { job.done(2, 'mode démo : rien envoyé'); return { message: 'Mode démo.' }; }
+      // Un brouillon ne doit jamais devenir publiable sans validation : si Metricool ne l'a pas mis en attente, on le remet en brouillon.
+      let ok = 0; const bad = [];
+      for (const raw of before) {
+        const post = posts.find((p) => p.id === String(raw.id));
+        try {
+          const cur = await fetchPost(blogId, raw.id);
+          if (cur.postApprovalData?.approvalStatus === 'pending') { ok++; storePosts(blogId, [cur]); log(post, uid, `Envoyé en validation à ${reviewers.map((r) => r.fullName || r.mail).join(', ')}`); continue; }
+          if (raw.draft && !cur.draft) await updateScheduledPost(blogId, { ...cur, draft: true, autoPublish: false });
+        } catch (e) { console.error('validation', raw.id, e.message); }
+        bad.push(String(raw.publicationDate?.dateTime || '').slice(0, 16).replace('T', ' '));
+      }
+      if (bad.length) throw new Error(`${ok} post(s) en attente du client. À vérifier dans Metricool, sans validation demandée : ${bad.join(', ')}.${failure ? ` ${failure.message.slice(0, 160)}` : ''}`);
+      job.done(2, `${ok} post(s) en attente du client`);
+      return { message: `${ok} post(s) envoyé(s) en validation.` };
+    });
+    res.redirect(backTo(req, '/posts', `job=${jid}`));
   });
 
   app.post('/posts/programmer', auth, (req, res) => {

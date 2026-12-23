@@ -288,6 +288,19 @@ export async function fetchPost(blogId, id) {
   return post;
 }
 
+/** Relecteurs possibles et réglages de validation d'une marque, tels que définis dans Metricool. */
+export async function fetchApprovalConfig(blogId) {
+  if (DEMO) return { approvalCriteria: 'demo', sendMailToReviewers: true, possibleReviewers: [{ userId: 9, mail: 'client@maison-lumiere.fr', fullName: 'Client démo', selected: true }] };
+  const res = await mc('/v2/scheduler/posts/approvals-config', { blogId });
+  return res.data || res;
+}
+
+/** Envoie des posts d'une même marque en validation (PUT /v2/scheduler/posts). */
+export async function sendToReview(blogId, approvalData, posts) {
+  if (DEMO) return { demo: true };
+  return mcWrite('PUT', '/v2/scheduler/posts', blogId, { approvalData, posts });
+}
+
 /** Crée un post complet (voir buildPost dans programming.js) : brouillon ou programmé selon `draft` et `autoPublish`. */
 export async function createPost(blogId, body) {
   if (DEMO) return { demo: true, id: `demo-post-${Date.now()}` };

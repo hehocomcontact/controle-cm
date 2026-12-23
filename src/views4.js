@@ -1,5 +1,5 @@
 // Écrans « Programmation » : préparation d'un lot de posts et envoi dans Metricool.
-import { esc, icon, avatar, layout, pageHead, jobsPanel, when, empty } from './views.js';
+import { esc, icon, avatar, layout, pageHead, jobsPanel, when, empty, clientBadge } from './views.js';
 import { FORMATS } from './editorial.js';
 
 const STATUT = { pret: ['À envoyer', 'gris'], envoi: ['Envoi en cours', 'jaune'], brouillon: ['Brouillon dans Metricool', 'bleu'], programme: ['Programmé', 'vert'], inconnu: ['À vérifier', 'rouge'] };
@@ -54,9 +54,10 @@ ${d.note ? `<div class="hint">${icon('sparkles')}<span>${esc(d.note)}</span></di
 export function programmingPage({ user, batch, brand, rows, assets, networks, users, jobs, demo, flash }) {
   const left = rows.filter((r) => r.statut === 'pret').length;
   const n = (s) => rows.filter((r) => r.statut === s).length;
+  const drafts = rows.filter((r) => r.statut === 'brouillon' && r.metricool_id);
   return layout(`Programmation ${brand.label}`, user, `<a class="back" href="/programmation">${icon('left')}Programmation</a>
 ${pageHead(`${esc(brand.label)} · ${esc(batch.label)}`, `${left} à envoyer · ${n('brouillon')} en brouillon · ${n('programme')} programmé(s)`,
-  `<form method="post" action="/programmation/${batch.id}/lignes"><button class="btn">${icon('plus')}Ajouter un post</button></form><form method="post" action="/programmation/${batch.id}/supprimer" onsubmit="return confirm('Supprimer ce lot de Control ? Les posts déjà envoyés restent dans Metricool.')"><button class="btn ghost">${icon('x')}Supprimer le lot</button></form>`)}
+  `${drafts.length ? `<a class="btn primary" href="/validation?${esc(new URLSearchParams([['back', `/programmation/${batch.id}`], ...drafts.map((r) => ['ids', r.metricool_id])]))}">${icon('send')}Envoyer en validation (${drafts.length})</a>` : ''}<form method="post" action="/programmation/${batch.id}/lignes"><button class="btn">${icon('plus')}Ajouter un post</button></form><form method="post" action="/programmation/${batch.id}/supprimer" onsubmit="return confirm('Supprimer ce lot de Control ? Les posts déjà envoyés restent dans Metricool.')"><button class="btn ghost">${icon('x')}Supprimer le lot</button></form>`)}
 ${demo ? `<div class="alert warn">${icon('alert')}Mode démo : rien ne part dans Metricool.</div>` : ''}${jobsPanel(jobs)}
 ${left ? `<form id="pg-send" method="post" action="/programmation/${batch.id}/envoyer" class="pg-bar"><label class="pg-check"><input type="checkbox" id="pg-all"> Tout cocher</label><span class="muted small grow"><b id="pg-n">0</b> coché(s). En brouillon, vous gardez le circuit de validation client. Programmé, le post est publié à l’heure prévue.</span>
 <button class="btn" formaction="/programmation/${batch.id}/envoyer?mode=programmer" data-confirm="Programmer les posts cochés ? Ils seront publiés à l’heure prévue, sans autre validation.">${icon('clock')}Programmer</button>
@@ -75,5 +76,17 @@ export function schedulePanel({ post, users, assignee }) {
 ${editable ? `<form method="post" action="/posts/${enc}/programmation" class="row mt"><label class="pg-inline"><span class="lbl">Publication</span><input type="date" name="date" required value="${esc(date)}"></label><input type="time" name="heure" required aria-label="Heure" value="${esc((time || '').slice(0, 5))}">
 <button class="btn sm" ${ask('Changer la date de ce post dans Metricool ?')}>Changer la date</button>
 ${draft ? `<button class="btn primary sm" formaction="/posts/${enc}/programmation?action=programmer" ${ask('Programmer ce post ? Il sera publié à cette date, sans autre validation.')}>Programmer</button>`
-    : `<button class="btn ghost sm" formaction="/posts/${enc}/programmation?action=brouillon" ${ask('Repasser ce post en brouillon ? Il ne sera pas publié.')}>Repasser en brouillon</button>`}</form>` : ''}</section>`;
+    : `<button class="btn ghost sm" formaction="/posts/${enc}/programmation?action=brouillon" ${ask('Repasser ce post en brouillon ? Il ne sera pas publié.')}>Repasser en brouillon</button>`}
+${['aucun', 'brouillon', 'refuse', 'attente'].includes(post.client_status) ? `<a class="btn sm" href="/validation?ids=${enc}&back=${encodeURIComponent(`/posts/${enc}`)}">${icon('send')}${post.client_status === 'attente' ? 'Renvoyer' : 'Envoyer'} en validation</a>` : ''}</form>` : ''}</section>`;
+}
+
+/** Choix des relecteurs avant l'envoi en validation, client par client. */
+export function reviewPage({ user, groups, back, demo, flash }) {
+  return layout('Validation client', user, `<a class="back" href="${esc(back)}">${icon('left')}Retour</a>${pageHead('Envoyer en validation', 'Le post est publié à sa date une fois validé par le client.')}
+${demo ? `<div class="alert warn">${icon('alert')}Mode démo : rien ne part dans Metricool.</div>` : ''}
+${groups.map(({ brand, posts, config, error }) => `<section class="panel"><div class="panel-head"><h2>${avatar(brand.label, 'xs')}${esc(brand.label)}</h2><span class="muted small">${posts.length} post(s)</span></div>
+<form method="post" action="/validation" data-busy="Envoi…"><input type="hidden" name="blog_id" value="${esc(brand.blog_id)}"><input type="hidden" name="retour" value="${esc(back)}">
+${posts.map((p) => `<div class="row mt"><label class="pg-check grow"><input type="checkbox" name="ids" value="${esc(p.id)}" checked><span>${when(p.publication_date)} · ${esc((p.text || '(aucun texte)').slice(0, 90))}</span></label>${clientBadge(p.client_status)}</div>`).join('')}
+${error ? `<div class="alert warn mt">${icon('alert')}${esc(error)}</div>` : `<h3>Relecteurs</h3>${config.possibleReviewers.map((r) => `<label class="pg-check mt"><input type="checkbox" name="reviewers" value="${esc(r.mail)}" ${r.selected ? 'checked' : ''}><span>${esc(r.fullName || r.mail)}${r.fullName ? ` <small class="muted">${esc(r.mail)}</small>` : ''}</span></label>`).join('')}
+<div class="form-foot row"><label class="pg-check grow"><input type="checkbox" name="mail" value="1" ${config.sendMailToReviewers === false ? '' : 'checked'}> Metricool prévient les relecteurs par email</label><button class="btn primary">${icon('send')}Envoyer en validation</button></div>`}</form></section>`).join('')}`, flash, 'posts');
 }

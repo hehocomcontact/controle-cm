@@ -74,4 +74,5 @@ Hors Dokploy : `docker compose up -d --build` avec `DOMAIN` dans `.env` (Caddy g
 - Un post incomplet (visuel manquant, texte trop long, date passée…) n'est jamais programmé. YouTube et Pinterest partent en brouillon seulement.
 - Si Metricool ne répond pas clairement, la ligne passe « À vérifier » et n'est jamais renvoyée seule, pour éviter les doublons.
 - **Responsable** : chaque post peut être assigné à une personne (page du post, sélection dans /posts, ou lot). « Mes posts », le Contrôle et le point du matin suivent ce responsable, sinon l'auteur Metricool.
+- **Envoyer en validation** (page du post, sélection dans /posts, ou lot) : choix des relecteurs définis dans Metricool, avec la règle de validation du client. Control relit ensuite chaque post : un brouillon que Metricool n'a pas mis en attente est remis en brouillon.
 - Les visuels sont lus par Metricool sur `APP_URL` : cette adresse doit être publique.

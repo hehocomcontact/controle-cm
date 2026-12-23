@@ -636,3 +636,4 @@ button.pg-thumb:hover{border-color:var(--rouge)}.pg-lib button.on{border-color:v
 .pg-inline{flex-direction:row;display:flex;align-items:center;gap:8px}
 #bulk{display:flex;gap:8px;flex-wrap:wrap}.sel-tools{display:none;gap:8px;align-items:center}
 @media(max-width:800px){.pg-cols{grid-template-columns:minmax(0,1fr)}.pg-row,.pg-sent{flex-direction:column}.pg-media{width:100%}.pg-fields{grid-template-columns:1fr 1fr}.pg-bar{position:static}}
+.pg-check input{flex:none}
