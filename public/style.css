@@ -609,3 +609,11 @@ body.public{background:var(--bg)}
 .fix-chips{display:flex;flex-wrap:wrap;gap:6px}
 .fix-chip{cursor:pointer;border:1px solid #f59e0b;background:#fffbeb}
 .fix-chip.done{border-color:#10b981;background:#ecfdf5;opacity:.8}
+/* Échéances Asana */
+.ech-rules{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+.ech-num{display:flex;align-items:center;gap:8px;margin-top:4px}.ech-num input{width:72px}.ech-num small{color:var(--muted);font-weight:400}
+.ech-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 20px;border-top:1px solid var(--line)}
+.ech-links{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px 24px}
+.ech-links label{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:10px}
+.ech-over summary{cursor:pointer;font-weight:600;display:flex;align-items:center;gap:8px}.ech-over input[type=number]{width:72px}.ech-over td form{margin:0}
+.ech-log{list-style:none;margin:0;padding:0}.ech-log li{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--line)}.ech-log li:first-child{border-top:0}.ech-log small{display:block}.ech-log form{margin:0}

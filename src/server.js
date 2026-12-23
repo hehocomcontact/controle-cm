@@ -19,6 +19,7 @@ import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetch
 import { AI_DEMO, analyzePost } from './analyze.js';
 import { researchProfile, learnHistory, learnFromFeedback } from './insights.js';
 import { runLynx, toolLabel, lastText } from './lynx.js';
+import { registerAsana } from './asana-sync.js';
 import { startJob, jobView, getJob, recentJobs, runningJob } from './jobs.js';
 import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, planningPage, statsPage, homePage, searchPage, lynxPage, knowledgePage, PROFILE_FIELDS, POST_STATUS, CLIENT_STATUS } from './views.js';
 
@@ -2190,6 +2191,9 @@ app.post('/account', auth, (req, res) => {
   flash(req, 'Mot de passe modifié.');
   res.redirect('/account');
 });
+
+// ---------- Échéances Asana ----------
+registerAsana(app, { auth, role, visibleBrands, flash });
 
 app.get('/health', (req, res) => res.json({ ok: true, metricool: DEMO ? 'demo' : 'api', ai: AI_DEMO ? 'demo' : 'claude', images: process.env.FAL_KEY ? 'fal' : 'absent' }));
 

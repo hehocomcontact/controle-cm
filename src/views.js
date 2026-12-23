@@ -73,7 +73,7 @@ ${Object.entries(hidden).map(([k, v]) => `<input type="hidden" name="${k}" value
 export function layout(title, user, body, flash, active = '') {
   const b = user?.badges || {};
   const nav = [
-    ['Pilotage', [['/', 'home', 'Tableau de bord', 'home', b.alerts], ['/lynx', 'lynx', 'Lynx', 'lynx'], ['/controle', 'check', 'Contrôle', 'controle', b.controle], ['/posts', 'posts', 'Posts', 'posts', b.todo], ['/planning', 'calendar', 'Planning', 'planning'], ['/stats', 'chart', 'Statistiques', 'stats']]],
+    ['Pilotage', [['/', 'home', 'Tableau de bord', 'home', b.alerts], ['/lynx', 'lynx', 'Lynx', 'lynx'], ['/controle', 'check', 'Contrôle', 'controle', b.controle], ['/posts', 'posts', 'Posts', 'posts', b.todo], ['/planning', 'calendar', 'Planning', 'planning'], ['/echeances', 'clock', 'Échéances Asana', 'deadlines'], ['/stats', 'chart', 'Statistiques', 'stats']]],
     ['Création', [['/editorial', 'pen', 'Planning éditorial IA', 'editorial'], ['/idees', 'bulb', 'Banque d’idées', 'idees'], ['/recyclage', 'recycle', 'Recyclage', 'recyclage'], ['/studio', 'sparkles', 'Studio', 'studio'], ['/temps-forts', 'bell', 'Temps forts', 'seasons']]],
     ['Clients', [['/clients', 'clients', 'Comptes clients', 'clients', b.feedback], ['/commentaires', 'message', 'Commentaires', 'comments', b.comments], ['/rapports', 'file', 'Rapports clients', 'reports'], ['/connaissance', 'brain', 'Connaissance IA', 'knowledge']]],
     ...(user?.role === 'admin' ? [['Administration', [['/admin/users', 'team', 'Équipe', 'team']]]] : []),

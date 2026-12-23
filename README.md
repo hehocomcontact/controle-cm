@@ -44,6 +44,10 @@ npm start                   # http://localhost:3000
   ou de vidéo (`fal-ai/kling-video/v3/pro/image-to-video`), envoi en brouillon. Fichiers dans `data/media/lib`
   (servis publiquement sous `/media` pour que Metricool et fal.ai puissent les lire). ffmpeg fait les aperçus vidéo.
 - **Temps forts** (`/temps-forts`) : fêtes et saisons à 60 jours, clients sans post autour, création en lot.
+- **Échéances Asana** (`/echeances`) : lit les tâches ouvertes « CLIENT - Planning éditorial / Création posts /
+  Programmation visuels » et les recale selon le dernier jour programmé dans Metricool (hors brouillons et stories),
+  avec des délais réglables par étape et par client. Écriture dans Asana sur clic, ou chaque matin ouvré en mode
+  automatique ; une date changée à la main est respectée jusqu'à la prochaine avancée. Clé : `ASANA_ACCESS_TOKEN`.
 - **Commentaires** (`/commentaires`) : `GET /v2/inbox/post-comments` par réseau, classement et réponse proposés
   par l'IA ; la réponse se publie dans l'Inbox Metricool.
 - **Alertes** (tableau de bord) : brouillons vides, refus, posts sans contrôle à 36 h, attente client, temps forts.
