@@ -14,11 +14,13 @@ import { generateEditorial, regenerateItem, reviewFeed , checkTexts, applyFixes,
 import { generateStrategy, generateReport, periodStats, benchmarkCompetitors } from './strategy.js';
 import { CRITERIA } from './criteria.js';
 import { controlPage, qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel, shootPage, ideasPage, benchBody } from './views2.js';
+import { schedulePanel } from './views4.js';
 import { FAL_KEY, FAL_MODELS, MEDIA_DIR, planRetouch, falEdit, verifyRetouch } from './retouch.js';
 import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetchPublished } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
 import { researchProfile, learnHistory, learnFromFeedback } from './insights.js';
 import { runLynx, toolLabel, lastText } from './lynx.js';
+import { registerProgramming, minePosts, withAssignees, postAssignee, assignableUsers } from './programming-routes.js';
 import { startJob, jobView, getJob, recentJobs, runningJob } from './jobs.js';
 import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, planningPage, statsPage, homePage, searchPage, lynxPage, knowledgePage, PROFILE_FIELDS, POST_STATUS, CLIENT_STATUS } from './views.js';
 
@@ -179,8 +181,7 @@ async function runAnalysis(post, userId, job, offset = 0) {
 // Contrôle qualité personnel : pour chaque post à venir, une ligne simple (faute, erreur, à revoir, non contrôlé).
 const TYPO_CRIT = ['T1', 'V5'];
 function qualityControl(user, rows, scope) {
-  const email = String(user.email || '').toLowerCase();
-  const mine = rows.filter((r) => String(r.author || '').toLowerCase() === email);
+  const mine = minePosts(user, rows);
   const all = scope === 'tout' || !mine.length;
   const list = (all ? rows : mine).filter((r) => r.client_status !== 'publie');
   const label = Object.fromEntries(CRITERIA.map((c) => [c.id, c]));
@@ -225,8 +226,7 @@ function controlIssues(user, { scope, days = 14 } = {}) {
   const rows = db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid, a.result, a.created_at AS analysis_at FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
     WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND p.publication_date >= ? AND p.publication_date < ? AND COALESCE(p.client_status, '') <> 'publie' ORDER BY p.publication_date`)
     .all(...ids, iso(today), iso(new Date(today.getTime() + days * 864e5)));
-  const email = String(user.email || '').toLowerCase();
-  const mine = rows.filter((r) => String(r.author || '').toLowerCase() === email);
+  const mine = minePosts(user, rows);
   const all = scope === 'tout' || !mine.length;
   const list = all ? rows : mine;
   const crit = Object.fromEntries(CRITERIA.map((c) => [c.id, c]));
@@ -370,16 +370,19 @@ app.get('/posts', auth, (req, res) => {
   const o = Math.max(-24, Math.min(24, parseInt(req.query.o, 10) || 0));
   const range = periodRange(period, o);
   const ids = brandFilter ? [brandFilter] : brands.map((b) => b.blog_id);
-  const all = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid FROM posts p
+  const inPeriod = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking, a.id AS aid FROM posts p
     JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
     WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND p.publication_date >= ? ${range.to ? 'AND p.publication_date < ?' : ''}
     ORDER BY p.publication_date`).all(...ids, range.from, ...(range.to ? [range.to] : [])) : [];
+  const mineOnly = req.query.qui === 'moi';
+  const all = mineOnly ? minePosts(req.user, inPeriod) : withAssignees(inPeriod);
   const isTodo = (p) => p.client_status === 'refuse' || p.color === 'rouge' || p.unread_notes > 0 || (!p.aid && p.client_status !== 'publie');
   const counts = { all: all.length, todo: all.filter(isTodo).length, unchecked: all.filter((p) => !p.aid && p.client_status !== 'publie').length };
   for (const k of Object.keys(CLIENT_STATUS)) counts[k] = all.filter((p) => p.client_status === k).length;
   const posts = all.filter((p) => (view ? isTodo(p) : cs ? p.client_status === cs : true));
-  const jobs = recentJobs({ blogIds: ids, kinds: ['sync', 'analyze_batch'] });
-  res.send(dashboard({ user: req.user, posts, brands, brandFilter, clientFilter: cs, view, period, o, range, q: req.query.q || '', counts, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash }));
+  const users = db.prepare('SELECT id, name FROM users WHERE active = 1 ORDER BY name').all();
+  const jobs = recentJobs({ blogIds: ids, kinds: ['sync', 'analyze_batch', 'programming_send'] });
+  res.send(dashboard({ user: req.user, users, mineOnly, posts, brands, brandFilter, clientFilter: cs, view, period, o, range, q: req.query.q || '', counts, demo: DEMO, aiDemo: AI_DEMO, jobs, flash: res.locals.flash }));
 });
 
 // ---------- Retouche IA (texte + image fal.ai) ----------
@@ -730,7 +733,7 @@ app.get('/posts/:id', auth, (req, res) => {
   const lastRes = analysis ? JSON.parse(analysis.result || '{}') : null;
   const fixes = (lastRes?.criteres || []).filter((c) => ['T1', 'T2', 'T3', 'T4', 'E2'].includes(c.id) || /→|->/.test(c.correction || ''))
     .map((c) => parseFix(c.correction) || parseFix(c.explication)).filter((f) => f && String(post.text || '').includes(f.from));
-  res.send(postPage({ fixes, retouches: db.prepare('SELECT * FROM retouches WHERE post_id = ? ORDER BY id DESC LIMIT 5').all(post.id), falReady: !!FAL_KEY, user: req.user, post, brand, analysis, contestations, log, feedback, jobs, flash: res.locals.flash }));
+  res.send(postPage({ schedule: schedulePanel({ post, users: assignableUsers(post.blog_id), assignee: postAssignee(post.id) }), fixes, retouches: db.prepare('SELECT * FROM retouches WHERE post_id = ? ORDER BY id DESC LIMIT 5').all(post.id), falReady: !!FAL_KEY, user: req.user, post, brand, analysis, contestations, log, feedback, jobs, flash: res.locals.flash }));
 });
 
 app.post('/posts/:id/analyze', auth, (req, res) => {
@@ -864,7 +867,7 @@ app.get('/planning', auth, (req, res) => {
   const posts = ids.length ? db.prepare(`SELECT p.*, b.label AS brand_label, a.score, a.color, a.blocking FROM posts p JOIN brands b ON b.blog_id = p.blog_id ${LATEST}
     WHERE p.blog_id IN (${ids.map(() => '?').join(',')}) AND p.publication_date >= ? AND p.publication_date < ? ORDER BY p.publication_date`)
     .all(...ids, iso(monday), iso(end)) : [];
-  res.send(planningPage({ user: req.user, brands, brandFilter, posts, monday, week, flash: res.locals.flash }));
+  res.send(planningPage({ user: req.user, brands, brandFilter, posts: withAssignees(posts), monday, week, flash: res.locals.flash }));
 });
 
 // ---------- Statistiques ----------
@@ -1529,6 +1532,9 @@ app.post('/clients/:blogId/medias/:aid/delete', auth, clientGuard, (req, res) =>
   }
   flash(req, 'Média supprimé.'); res.redirect(back(req, 'medias'));
 });
+
+// ---------- Programmation dans Metricool et responsables ----------
+registerProgramming(app, { auth, upload, flash, backTo, visibleBrands, canSee, getBrand, getPlan, savePlan, brandNets, assetRow, clientAssets, registerFile, describeAndSave, APP_URL });
 
 // ---------- Studio de création ----------
 const getSession = (id) => { const r = db.prepare('SELECT * FROM studio_sessions WHERE id = ?').get(id); return r ? { ...r, data: JSON.parse(r.data) } : null; };

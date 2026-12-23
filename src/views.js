@@ -74,7 +74,7 @@ export function layout(title, user, body, flash, active = '') {
   const b = user?.badges || {};
   const nav = [
     ['Pilotage', [['/', 'home', 'Tableau de bord', 'home', b.alerts], ['/lynx', 'lynx', 'Lynx', 'lynx'], ['/controle', 'check', 'Contrôle', 'controle', b.controle], ['/posts', 'posts', 'Posts', 'posts', b.todo], ['/planning', 'calendar', 'Planning', 'planning'], ['/stats', 'chart', 'Statistiques', 'stats']]],
-    ['Création', [['/editorial', 'pen', 'Planning éditorial IA', 'editorial'], ['/idees', 'bulb', 'Banque d’idées', 'idees'], ['/recyclage', 'recycle', 'Recyclage', 'recyclage'], ['/studio', 'sparkles', 'Studio', 'studio'], ['/temps-forts', 'bell', 'Temps forts', 'seasons']]],
+    ['Création', [['/editorial', 'pen', 'Planning éditorial IA', 'editorial'], ['/idees', 'bulb', 'Banque d’idées', 'idees'], ['/recyclage', 'recycle', 'Recyclage', 'recyclage'], ['/studio', 'sparkles', 'Studio', 'studio'], ['/programmation', 'send', 'Programmation', 'programmation'], ['/temps-forts', 'bell', 'Temps forts', 'seasons']]],
     ['Clients', [['/clients', 'clients', 'Comptes clients', 'clients', b.feedback], ['/commentaires', 'message', 'Commentaires', 'comments', b.comments], ['/rapports', 'file', 'Rapports clients', 'reports'], ['/connaissance', 'brain', 'Connaissance IA', 'knowledge']]],
     ...(user?.role === 'admin' ? [['Administration', [['/admin/users', 'team', 'Équipe', 'team']]]] : []),
   ];
@@ -181,19 +181,19 @@ ${n ? '' : empty('search', 'Aucun résultat', 'Essayez un nom de client, un mot 
 const postsTable = (posts, select = false) => `<div class="table-wrap"><table class="data"><thead><tr>${select ? '<th class="sel"><input type="checkbox" onclick="document.querySelectorAll(\'input[name=ids]\').forEach(c=>{if(c.closest(\'tr\').style.display!==\'none\')c.checked=this.checked});updSel()"></th>' : ''}<th>Publication</th><th>Post</th><th>Client</th><th>Réseaux</th><th>Contrôle IA</th><th>Validation client</th></tr></thead><tbody>
 ${posts.map((p) => `<tr data-href="/posts/${encodeURIComponent(p.id)}">${select ? `<td class="sel"><input type="checkbox" name="ids" value="${esc(p.id)}" form="bulk" onchange="updSel()"></td>` : ''}<td class="nowrap">${when(p.publication_date)}</td>
 <td><div class="post-cell">${thumb(p)}<span>${p.text ? esc(p.text.slice(0, 90)) + (p.text.length > 90 ? '…' : '') : '<span class="muted">(aucun texte)</span>'}</span></div></td>
-<td class="nowrap"><span class="who">${avatar(p.brand_label, 'xs')}${esc(p.brand_label)}</span></td><td>${nets(p)}${p.post_type ? `<span class="net light">${esc(p.post_type.toLowerCase())}</span>` : ''}</td>
+<td class="nowrap"><span class="who">${avatar(p.brand_label, 'xs')}${esc(p.brand_label)}</span>${p.assignee_name ? `<small class="muted block">${esc(p.assignee_name)}</small>` : ''}</td><td>${nets(p)}${p.post_type ? `<span class="net light">${esc(p.post_type.toLowerCase())}</span>` : ''}</td>
 <td>${pill(p.score != null ? p : null)}</td><td class="nowrap">${clientBadge(p.client_status)} ${notesBadge(p)}</td></tr>`).join('')}</tbody></table></div>`;
 
-export function dashboard({ user, posts, brands, brandFilter, clientFilter, view, period = '', o = 0, range = {}, q, demo, aiDemo, jobs, flash, counts = {} }) {
-  const base = { ...(brandFilter ? { brand: brandFilter } : {}), ...(period ? { p: period } : {}), ...(period && o ? { o } : {}) };
+export function dashboard({ user, users = [], mineOnly = false, posts, brands, brandFilter, clientFilter, view, period = '', o = 0, range = {}, q, demo, aiDemo, jobs, flash, counts = {} }) {
+  const base = { ...(brandFilter ? { brand: brandFilter } : {}), ...(mineOnly ? { qui: 'moi' } : {}), ...(period ? { p: period } : {}), ...(period && o ? { o } : {}) };
   const qs = (extra, b = base) => `/posts?${new URLSearchParams({ ...b, ...extra })}`;
-  const seg = [['', 'Tous', counts.all], ['todo', 'À traiter', counts.todo], ...Object.entries(CLIENT_STATUS).filter(([k]) => k !== 'brouillon').map(([k, [l]]) => [`c:${k}`, l, counts[k]])];
+  const seg = [['', 'Tous', counts.all], ['todo', 'À traiter', counts.todo], ...Object.entries(CLIENT_STATUS).map(([k, [l]]) => [`c:${k}`, l, counts[k]])];
   const cur = view === 'todo' ? 'todo' : clientFilter ? `c:${clientFilter}` : '';
-  const keep = { ...(view ? { view } : {}), ...(clientFilter ? { client: clientFilter } : {}) };
+  const keep = { ...(mineOnly ? { qui: 'moi' } : {}), ...(view ? { view } : {}), ...(clientFilter ? { client: clientFilter } : {}) };
   const periods = [['', 'À venir'], ['semaine', 'Semaine'], ['mois', 'Mois'], ['3mois', '3 mois']];
   const pq = (pp, oo = 0) => `/posts?${new URLSearchParams({ ...(brandFilter ? { brand: brandFilter } : {}), ...keep, ...(pp ? { p: pp } : {}), ...(pp && oo ? { o: oo } : {}) })}`;
   return layout('Posts', user, `${pageHead('Contrôle des posts', 'Choisissez une période, filtrez, cochez et lancez le contrôle IA.',
-  `${brandSelect(brands, brandFilter, '/posts', { ...keep, ...(period ? { p: period } : {}) })}`)}
+  `<a class="btn ${mineOnly ? 'primary' : ''}" href="/posts?${new URLSearchParams(Object.fromEntries(Object.entries({ ...base, ...keep, qui: mineOnly ? '' : 'moi' }).filter(([, v]) => v !== '')))}">${icon('user')}Mes posts</a>${brandSelect(brands, brandFilter, '/posts', { ...keep, ...(period ? { p: period } : {}) })}`)}
 ${demo || aiDemo ? `<div class="alert warn">${icon('alert')}Mode démo actif.</div>` : ''}
 ${jobsPanel(jobs)}
 <div class="period-bar"><nav class="segments big">${periods.map(([k, l]) => `<a href="${pq(k)}" class="${period === k ? 'on' : ''}">${l}</a>`).join('')}</nav>
@@ -201,11 +201,13 @@ ${period ? `<div class="pager"><a class="icon-btn" href="${pq(period, o - 1)}">$
 <div class="period-actions"><form method="post" action="/analyze-pending" id="bulk" data-busy="Lancement…"><input type="hidden" name="back" value=""><input type="hidden" name="brand" value="${esc(brandFilter || '')}">
 <input type="hidden" name="from" value="${esc(range.from || '')}"><input type="hidden" name="to" value="${esc(range.to || '')}">
 <button class="btn" id="sel-btn" name="mode" value="sel" style="display:none">${icon('sparkles')}<span>Contrôler la sélection (<b id="sel-n">0</b>)</span></button>
+<span class="sel-tools" id="sel-tools"><select name="user_id" aria-label="Responsable"><option value="">Assigner à…</option>${users.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}<option value="0">Personne</option></select><button class="btn" formaction="/posts/assigner">Assigner</button>
+<button class="btn" formaction="/posts/programmer" onclick="return confirm('Programmer les brouillons cochés ? Ils seront publiés à leur date, sans autre validation.')">${icon('clock')}Programmer les brouillons</button></span>
 <button class="btn primary" name="mode" value="all" ${counts.unchecked ? '' : 'disabled'} onclick="document.querySelectorAll('input[name=ids]').forEach(c=>c.checked=false)">${icon('sparkles')}Contrôler les ${counts.unchecked || 0} non contrôlés</button></form></div></div>
 <div class="panel flush"><div class="table-tools"><nav class="segments">${seg.map(([k, l, n]) => `<a href="${k === 'todo' ? qs({ view: 'todo' }) : k ? qs({ client: k.slice(2) }) : qs({})}" class="${cur === k ? 'on' : ''}">${l}${n != null ? `<span>${n}</span>` : ''}</a>`).join('')}</nav>
 <div class="filter">${icon('search')}<input data-filter="table.data tbody tr" placeholder="Filtrer…" value="${esc(q || '')}"></div></div>
 ${posts.length ? postsTable(posts, true) : empty('posts', 'Aucun post', 'Changez de période ou de filtre, ou synchronisez Metricool.')}</div>
-<script>function updSel(){const n=document.querySelectorAll('input[name=ids]:checked').length;document.getElementById('sel-n').textContent=n;document.getElementById('sel-btn').style.display=n?'':'none'}</script>`, flash, 'posts');
+<script>function updSel(){const n=document.querySelectorAll('input[name=ids]:checked').length;document.getElementById('sel-n').textContent=n;document.getElementById('sel-btn').style.display=n?'':'none';document.getElementById('sel-tools').style.display=n?'flex':'none'}</script>`, flash, 'posts');
 }
 
 const VERDICT = { refuse: ['Refusé', 'rouge'], modifs: ['Modifs demandées', 'jaune'], valide: ['Validé', 'vert'], commentaire: ['Commentaire', 'gris'] };
@@ -231,7 +233,7 @@ ${r.error ? `<p class="alert error">${esc(r.error)}</p>` : ''}
 ${r.status === 'valide' ? `<form method="post" action="/retouches/${r.id}/appliquer" onsubmit="return confirm('Remplacer le texte${newM ? ' et le visuel' : ''} de ce post dans Metricool ?')"><button class="btn primary sm">${icon('send')}Appliquer dans Metricool</button></form><form method="post" action="/retouches/${r.id}/rejeter"><button class="btn ghost sm">Annuler</button></form>` : ''}</div></div>`;
 }
 
-export function postPage({ user, post, brand, analysis, contestations, log, feedback = [], jobs = [], retouches = [], falReady = false, fixes = [], flash }) {
+export function postPage({ user, post, brand, analysis, contestations, log, feedback = [], jobs = [], retouches = [], falReady = false, fixes = [], schedule = '', flash }) {
   const media = JSON.parse(post.media || '[]');
   const res = analysis ? JSON.parse(analysis.result) : null;
   const byId = res ? Object.fromEntries(res.criteres.map((c) => [c.id, c])) : {};
@@ -269,6 +271,7 @@ ${fixes.length ? `<div class="fix-chips">${fixes.map((f) => `<button type="butto
 <textarea name="text" rows="10">${esc(post.text || '')}</textarea>
 <div class="row-gap"><button class="btn primary">${icon('check')}Enregistrer dans Metricool</button><span class="muted small">Le post reste planifié tel quel, seul le texte change.</span></div></form></details>` : ''}
 <div class="post-links"><a href="/clients/${encodeURIComponent(brand.blog_id)}">${icon('clients')}Compte client</a>${post.public_url ? `<a href="${esc(post.public_url)}" target="_blank" rel="noopener">${icon('external')}Post publié</a>` : ''}<span class="muted">Corrigez ici ou dans Metricool, puis relancez le contrôle.</span></div></section>
+${schedule}
 <section class="panel"><div class="panel-head"><h2>Retours du client</h2><span class="muted">${feedback.filter((f) => f.is_client).length}</span></div>
 ${feedback.length ? `<ul class="feed">${feedback.map((f) => feedItem(f, false)).join('')}</ul>` : empty('message', 'Pas encore de retour', 'Les commentaires, validations et refus faits dans Metricool s’affichent ici.')}
 <details class="add"><summary>${icon('plus')}Ajouter un retour reçu par téléphone, email…</summary>
@@ -391,7 +394,7 @@ export function planningPage({ user, brands, brandFilter, posts, monday, week, f
 <div class="legend">${Object.entries(CLIENT_STATUS).filter(([k]) => k !== 'brouillon').map(([, [l, c]]) => `<span class="badge ${c}"><i></i>${l}</span>`).join('')}</div>
 <div class="week">${days.map((d) => `<div class="day ${key(d) === today ? 'today' : ''}"><div class="day-head"><span>${d.toLocaleDateString('fr-FR', { weekday: 'short' })}</span><b>${d.getDate()}</b><small>${(byDay[key(d)] || []).length || ''}</small></div>
 ${(byDay[key(d)] || []).map((p) => `<a class="pcard st-${p.client_status}" href="/posts/${encodeURIComponent(p.id)}">${thumb(p, 'pc-img')}<div class="pc-body">
-<div class="pc-time">${String(p.publication_date).slice(11, 16)} · ${JSON.parse(p.networks || '[]').join(', ')}</div>${brandFilter ? '' : `<div class="pc-brand">${esc(p.brand_label)}</div>`}
+<div class="pc-time">${String(p.publication_date).slice(11, 16)} · ${JSON.parse(p.networks || '[]').join(', ')}</div>${brandFilter ? '' : `<div class="pc-brand">${esc(p.brand_label)}</div>`}${p.assignee_name ? `<div class="pc-time">${esc(p.assignee_name)}</div>` : ''}
 <div class="pc-text">${esc((p.text || '(aucun texte)').slice(0, 60))}</div><div class="pc-badges">${pill(p.score != null ? p : null)}${notesBadge(p)}</div></div></a>`).join('') || '<div class="empty-day"></div>'}</div>`).join('')}</div>`, flash, 'planning');
 }
 

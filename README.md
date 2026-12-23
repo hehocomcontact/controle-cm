@@ -67,3 +67,11 @@ Hors Dokploy : `docker compose up -d --build` avec `DOMAIN` dans `.env` (Caddy g
 - `src/views.js`, `src/views2.js`, `src/views3.js` pages HTML ; `public/style.css`
 - `src/editorial.js` planning éditorial + revue du feed ; `src/strategy.js` stratégie + rapports
 - `src/studio.js` médiathèque, propositions de posts, fal.ai (image, vidéo), réponses aux commentaires
+
+## Programmation dans Metricool
+
+- **/programmation** : un planning (planning IA de Control ou PE collé depuis Google Sheets) et des visuels donnent un lot de posts. L'IA associe les visuels, la CM relit, puis envoie en brouillon ou programme.
+- Un post incomplet (visuel manquant, texte trop long, date passée…) n'est jamais programmé. YouTube et Pinterest partent en brouillon seulement.
+- Si Metricool ne répond pas clairement, la ligne passe « À vérifier » et n'est jamais renvoyée seule, pour éviter les doublons.
+- **Responsable** : chaque post peut être assigné à une personne (page du post, sélection dans /posts, ou lot). « Mes posts », le Contrôle et le point du matin suivent ce responsable, sinon l'auteur Metricool.
+- Les visuels sont lus par Metricool sur `APP_URL` : cette adresse doit être publique.

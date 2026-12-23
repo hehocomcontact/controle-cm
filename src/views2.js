@@ -129,7 +129,7 @@ export function editorialPage({ user, plan, brand, jobs, flash }) {
   const sendable = d.posts.filter((p) => p.statut !== 'ecarte' && p.statut !== 'envoye').length;
   return layout(`Planning ${brand.label}`, user, `<a class="back" href="/editorial">${icon('left')}Plannings</a>
 ${pageHead(`${esc(brand.label)} · ${monthLabel(plan.month)}`, `${d.posts.length} posts proposés · ${counts.garde} retenus · ${counts.envoye} dans Metricool`,
-  `<form method="post" action="/editorial/${plan.id}/verifier" data-busy="Vérification…"><button class="btn">${icon('check')}Vérifier les textes</button></form><a class="btn" href="/editorial/${plan.id}/tournage">${icon('image')}Brief de tournage</a><a class="btn ghost" href="/editorial/${plan.id}/export.md">${icon('download')}Export</a>`)}
+  `<form method="post" action="/editorial/${plan.id}/verifier" data-busy="Vérification…"><button class="btn">${icon('check')}Vérifier les textes</button></form><a class="btn" href="/programmation?brand=${encodeURIComponent(plan.blog_id)}">${icon('send')}Programmer avec les visuels</a><a class="btn" href="/editorial/${plan.id}/tournage">${icon('image')}Brief de tournage</a><a class="btn ghost" href="/editorial/${plan.id}/export.md">${icon('download')}Export</a>`)}
 ${jobsPanel(jobs)}
 <div class="grid main-side">
 <section class="panel"><div class="panel-head"><h2>${icon('target')}Stratégie du mois</h2></div><p class="lead">${esc(d.strategie)}</p>
