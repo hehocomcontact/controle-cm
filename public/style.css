@@ -609,3 +609,39 @@ body.public{background:var(--bg)}
 .fix-chips{display:flex;flex-wrap:wrap;gap:6px}
 .fix-chip{cursor:pointer;border:1px solid #f59e0b;background:#fffbeb}
 .fix-chip.done{border-color:#10b981;background:#ecfdf5;opacity:.8}
+/* ---------- Programmation ---------- */
+.pg-cols{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:20px}
+.pg-new select,.pg-new textarea{width:100%;font:inherit}
+.pg-check{flex-direction:row;display:flex;align-items:center;gap:8px;font-size:13.5px}
+.pg-bar{position:sticky;top:64px;z-index:5;display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 16px;margin-bottom:16px;box-shadow:var(--shadow)}
+.ideas.pg-rows{grid-template-columns:minmax(0,1fr)}
+.pg-row,.pg-sent{display:flex;gap:16px;margin-top:12px}
+.pg-media{width:180px;flex:none}
+.pg-thumbs{display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start}
+.pg-thumb,.pg-lib button{padding:0;border:2px solid transparent;border-radius:8px;overflow:hidden;background:var(--gris-bg);width:56px;height:56px;cursor:pointer}
+span.pg-thumb{cursor:default}
+.pg-thumb img,.pg-lib img{width:100%;height:100%;object-fit:cover;display:block}
+.pg-thumb:first-child{width:118px;height:118px}
+button.pg-thumb:hover{border-color:var(--rouge)}.pg-lib button.on{border-color:var(--accent)}
+.pg-vid{display:grid;place-items:center;width:100%;height:100%;color:var(--muted)}
+.pg-pick{margin-top:8px}.pg-pick summary{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;font-weight:500;color:var(--accent)}
+.pg-lib{display:flex;flex-wrap:wrap;gap:6px;max-height:240px;overflow:auto;margin-top:8px}
+.pg-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.pg-fields input,.pg-fields select,.pg-row textarea{width:100%;font:inherit}
+.pg-nets{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}.pg-nets .chip{flex-direction:row;cursor:pointer}
+.pg-foot{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-top:8px}
+.pg-checks{list-style:none;margin:0;padding:0;font-size:13px;color:var(--muted)}.pg-checks li{display:flex;gap:6px;align-items:center}
+.pg-checks .ko{color:var(--rouge)}.pg-checks .mid{color:var(--jaune)}.pg-checks .ok{color:var(--vert)}
+.pg-del{text-align:right}.pg-text{white-space:pre-line}
+.pg-inline{flex-direction:row;display:flex;align-items:center;gap:8px}
+#bulk{display:flex;gap:8px;flex-wrap:wrap}.sel-tools{display:none;gap:8px;align-items:center}
+@media(max-width:800px){.pg-cols{grid-template-columns:minmax(0,1fr)}.pg-row,.pg-sent{flex-direction:column}.pg-media{width:100%}.pg-fields{grid-template-columns:1fr 1fr}.pg-bar{position:static}}
+.pg-check input{flex:none}
+/* Échéances Asana */
+.ech-rules{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+.ech-num{display:flex;align-items:center;gap:8px;margin-top:4px}.ech-num input{width:72px}.ech-num small{color:var(--muted);font-weight:400}
+.ech-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 20px;border-top:1px solid var(--line)}
+.ech-links{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px 24px}
+.ech-links label{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:10px}
+.ech-over summary{cursor:pointer;font-weight:600;display:flex;align-items:center;gap:8px}.ech-over input[type=number]{width:72px}.ech-over td form{margin:0}
+.ech-log{list-style:none;margin:0;padding:0}.ech-log li{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--line)}.ech-log li:first-child{border-top:0}.ech-log small{display:block}.ech-log form{margin:0}

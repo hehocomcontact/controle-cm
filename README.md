@@ -44,6 +44,10 @@ npm start                   # http://localhost:3000
   ou de vidéo (`fal-ai/kling-video/v3/pro/image-to-video`), envoi en brouillon. Fichiers dans `data/media/lib`
   (servis publiquement sous `/media` pour que Metricool et fal.ai puissent les lire). ffmpeg fait les aperçus vidéo.
 - **Temps forts** (`/temps-forts`) : fêtes et saisons à 60 jours, clients sans post autour, création en lot.
+- **Échéances Asana** (`/echeances`) : lit les tâches ouvertes « CLIENT - Planning éditorial / Création posts /
+  Programmation visuels » et les recale selon le dernier jour programmé dans Metricool (hors brouillons et stories),
+  avec des délais réglables par étape et par client. Écriture dans Asana sur clic, ou chaque matin ouvré en mode
+  automatique ; une date changée à la main est respectée jusqu'à la prochaine avancée. Clé : `ASANA_ACCESS_TOKEN`.
 - **Commentaires** (`/commentaires`) : `GET /v2/inbox/post-comments` par réseau, classement et réponse proposés
   par l'IA ; la réponse se publie dans l'Inbox Metricool.
 - **Alertes** (tableau de bord) : brouillons vides, refus, posts sans contrôle à 36 h, attente client, temps forts.
@@ -67,3 +71,12 @@ Hors Dokploy : `docker compose up -d --build` avec `DOMAIN` dans `.env` (Caddy g
 - `src/views.js`, `src/views2.js`, `src/views3.js` pages HTML ; `public/style.css`
 - `src/editorial.js` planning éditorial + revue du feed ; `src/strategy.js` stratégie + rapports
 - `src/studio.js` médiathèque, propositions de posts, fal.ai (image, vidéo), réponses aux commentaires
+
+## Programmation dans Metricool
+
+- **/programmation** : un planning (planning IA de Control ou PE collé depuis Google Sheets) et des visuels donnent un lot de posts. L'IA associe les visuels, la CM relit, puis envoie en brouillon ou programme.
+- Un post incomplet (visuel manquant, texte trop long, date passée…) n'est jamais programmé. YouTube et Pinterest partent en brouillon seulement.
+- Si Metricool ne répond pas clairement, la ligne passe « À vérifier » et n'est jamais renvoyée seule, pour éviter les doublons.
+- **Responsable** : chaque post peut être assigné à une personne (page du post, sélection dans /posts, ou lot). « Mes posts », le Contrôle et le point du matin suivent ce responsable, sinon l'auteur Metricool.
+- **Envoyer en validation** (page du post, sélection dans /posts, ou lot) : choix des relecteurs définis dans Metricool, avec la règle de validation du client. Control relit ensuite chaque post : un brouillon que Metricool n'a pas mis en attente est remis en brouillon.
+- Les visuels sont lus par Metricool sur `APP_URL` : cette adresse doit être publique.

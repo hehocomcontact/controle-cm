@@ -255,20 +255,57 @@ const DEMO_POSTS = [
     media: ['https://images.unsplash.com/photo-1497366216548-37526070297c?w=1200'] },
 ];
 
+/** Envoi vers Metricool. `sent` sur l'erreur : la requête est partie sans réponse claire, le post existe peut-être. */
+async function mcWrite(method, pathname, blogId, body) {
+  const url = new URL(BASE + pathname);
+  url.searchParams.set('blogId', blogId);
+  url.searchParams.set('userId', USER_ID);
+  url.searchParams.set('integrationSource', 'control-cm');
+  let res, out;
+  try {
+    res = await fetch(url, { method, headers: { 'X-Mc-Auth': TOKEN, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body) });
+    out = await res.text();
+  } catch (e) { throw Object.assign(new Error(`Metricool ne répond pas : ${e.message}`), { sent: true }); }
+  if (!res.ok) throw Object.assign(new Error(`Metricool : HTTP ${res.status} ${out.slice(0, 300)}`), { sent: res.status >= 500 });
+  try { return JSON.parse(out); } catch { return { ok: true }; }
+}
+
 /**
  * Met à jour un post planifié dans Metricool (PUT /v2/scheduler/posts/{id}).
  * `raw` est l'objet complet renvoyé par Metricool, avec seulement les champs modifiés changés.
  */
 export async function updateScheduledPost(blogId, raw) {
   if (DEMO) return { demo: true };
-  const url = new URL(`${BASE}/v2/scheduler/posts/${raw.id}`);
-  url.searchParams.set('blogId', blogId);
-  url.searchParams.set('userId', USER_ID);
-  url.searchParams.set('integrationSource', 'control-cm');
-  const res = await fetch(url, { method: 'PUT', headers: { 'X-Mc-Auth': TOKEN, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(raw) });
-  const body = await res.text();
-  if (!res.ok) throw new Error(`Metricool : HTTP ${res.status} ${body.slice(0, 300)}`);
-  try { return JSON.parse(body); } catch { return { ok: true }; }
+  return mcWrite('PUT', `/v2/scheduler/posts/${raw.id}`, blogId, raw);
+}
+
+/** Version actuelle d'un post dans Metricool, pour ne pas écraser une modification faite depuis la dernière synchronisation. */
+export async function fetchPost(blogId, id) {
+  if (DEMO) return DEMO_POSTS.find((p) => p.id === id);
+  const res = await mc(`/v2/scheduler/posts/${encodeURIComponent(id)}`, { blogId });
+  const post = res.data || res;
+  if (String(post?.id) !== String(id)) throw new Error('Post introuvable dans Metricool, resynchronisez.');
+  return post;
+}
+
+/** Relecteurs possibles et réglages de validation d'une marque, tels que définis dans Metricool. */
+export async function fetchApprovalConfig(blogId) {
+  if (DEMO) return { approvalCriteria: 'demo', sendMailToReviewers: true, possibleReviewers: [{ userId: 9, mail: 'client@maison-lumiere.fr', fullName: 'Client démo', selected: true }] };
+  const res = await mc('/v2/scheduler/posts/approvals-config', { blogId });
+  return res.data || res;
+}
+
+/** Envoie des posts d'une même marque en validation (PUT /v2/scheduler/posts). */
+export async function sendToReview(blogId, approvalData, posts) {
+  if (DEMO) return { demo: true };
+  return mcWrite('PUT', '/v2/scheduler/posts', blogId, { approvalData, posts });
+}
+
+/** Crée un post complet (voir buildPost dans programming.js) : brouillon ou programmé selon `draft` et `autoPublish`. */
+export async function createPost(blogId, body) {
+  if (DEMO) return { demo: true, id: `demo-post-${Date.now()}` };
+  const j = await mcWrite('POST', '/v2/scheduler/posts', blogId, body);
+  return j.data || j;
 }
 
 /**
@@ -276,17 +313,8 @@ export async function updateScheduledPost(blogId, raw) {
  * en BROUILLON (draft: true, autoPublish: false) : rien n'est publié, la CM finalise dans Metricool.
  */
 export async function createDraftPost(blogId, { dateTime, timezone, text, network, media = [] }) {
-  if (DEMO) return { demo: true, id: `demo-draft-${Date.now()}` };
-  const url = new URL(`${BASE}/v2/scheduler/posts`);
-  url.searchParams.set('blogId', blogId);
-  url.searchParams.set('userId', USER_ID);
-  url.searchParams.set('integrationSource', 'control-cm');
-  const body = { publicationDate: { dateTime, timezone: timezone || 'Europe/Paris' }, text, providers: [{ network }], autoPublish: false, draft: true, shortener: false,
-    ...(media.length ? { media, saveExternalMediaFiles: true } : {}) };
-  const res = await fetch(url, { method: 'POST', headers: { 'X-Mc-Auth': TOKEN, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(body) });
-  const out = await res.text();
-  if (!res.ok) throw new Error(`Metricool : HTTP ${res.status} ${out.slice(0, 300)}`);
-  try { const j = JSON.parse(out); return j.data || j; } catch { return { ok: true }; }
+  return createPost(blogId, { publicationDate: { dateTime, timezone: timezone || 'Europe/Paris' }, text, providers: [{ network }], autoPublish: false, draft: true, shortener: false,
+    ...(media.length ? { media, saveExternalMediaFiles: true } : {}) });
 }
 
 // ---------- Commentaires (Inbox Metricool : GET /v2/inbox/post-comments, un appel par réseau) ----------

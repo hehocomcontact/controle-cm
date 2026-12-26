@@ -30,3 +30,12 @@ Puis **Équipe** : créer les comptes des CM et leur affecter leurs clients, et 
 ## 4. Brancher les vraies données
 Ajouter `METRICOOL_API_TOKEN`, `METRICOOL_USER_ID` et `ANTHROPIC_API_KEY` dans Environment, puis Deploy.
 Le bandeau « Mode démo » disparaît ; cliquer « Synchroniser Metricool ».
+
+## 5. Plannings éditoriaux Google Sheets
+L'app reporte dans les plannings (PE) les dates modifiées dans Metricool, après chaque synchronisation (15 minutes).
+1. [console.cloud.google.com](https://console.cloud.google.com) : créer un projet « Control CM », puis activer **Google Sheets API** et **Google Drive API**.
+2. **IAM et administration → Comptes de service** : créer « control-cm » (aucun rôle nécessaire), puis **Clés → Ajouter une clé → JSON**.
+   Si Google refuse la création de clé, un administrateur doit lever la règle `iam.disableServiceAccountKeyCreation` pour ce projet (active par défaut pour les organisations créées depuis mai 2024).
+3. Dokploy → **Environment** : `GOOGLE_SERVICE_ACCOUNT_JSON=` suivi de la clé en base64 sur une ligne (`base64 < cle.json | tr -d '\n'`), puis Deploy.
+4. Google Drive : sélectionner les plannings et les partager en **Éditeur** avec l'adresse du compte de service (`…@….iam.gserviceaccount.com`). L'app ne voit que les fichiers partagés avec elle. Les fichiers `.xlsx` doivent d'abord être convertis en Google Sheets.
+5. Control CM → **PE Google Sheets** : vérifier les plannings proposés pour chaque client, puis enregistrer.
