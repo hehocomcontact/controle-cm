@@ -5,7 +5,7 @@ import { createPost, fetchPost, fetchApprovalConfig, sendToReview, updateSchedul
 import { startJob, recentJobs, runningJob } from './jobs.js';
 import { isAllowed, storeFile } from './studio.js';
 import { cleanNetwork, cleanFormat, checkRow, buildPost, matchMedia, readPasted, validDate, validTime, localNow } from './programming.js';
-import { programmingListPage, programmingPage, reviewPage } from './views4.js';
+import { programmingListPage, programmingPage, reviewPage } from './views-programming.js';
 import fs from 'node:fs';
 
 db.exec(`

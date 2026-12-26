@@ -14,7 +14,7 @@ import { generateEditorial, regenerateItem, reviewFeed , checkTexts, applyFixes,
 import { generateStrategy, generateReport, periodStats, benchmarkCompetitors } from './strategy.js';
 import { CRITERIA } from './criteria.js';
 import { controlPage, qcPanel, alertsPanel, editorialListPage, editorialPage, strategyBody, feedBody, espaceBody, reportsPage, reportPage, publicReportPage, portalPage, portalReportPage, portalGone, periodLabel, shootPage, ideasPage, benchBody } from './views2.js';
-import { schedulePanel } from './views4.js';
+import { schedulePanel } from './views-programming.js';
 import { FAL_KEY, FAL_MODELS, MEDIA_DIR, planRetouch, falEdit, verifyRetouch } from './retouch.js';
 import { DEMO, syncAll, syncPosts, syncBrands, fetchScheduled, storePosts, fetchPublished } from './metricool.js';
 import { AI_DEMO, analyzePost } from './analyze.js';
