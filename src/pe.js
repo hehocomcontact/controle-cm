@@ -202,7 +202,7 @@ export function sameMessage(a, b) {
   const tx = tokens(a), ty = tokens(b);
   return Math.min(tx.length, ty.length) >= 6 && share(tx, ty) >= 0.7 && share(ty, tx) >= 0.5;
 }
-const subjectScore = (entry, post) => { const t = tokens(entry.subject); const hit = share(t, tokens(post.text)); return t.length >= 2 ? hit : hit * 0.5; };
+export const subjectScore = (entry, post) => { const t = tokens(entry.subject); const hit = share(t, tokens(post.text)); return t.length >= 2 ? hit : hit * 0.5; };
 const compatible = (e, p) => {
   if ((e.kind === 'story') !== (p.kind === 'story')) return false;
   return !e.networks.length || !p.networks.length || p.networks.some((n) => e.networks.includes(n));

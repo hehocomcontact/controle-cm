@@ -24,6 +24,9 @@ import { registerProgramming, minePosts, withAssignees, postAssignee, assignable
 import { registerAsana } from './asana-sync.js';
 import { syncAllPe } from './pesync.js';
 import { registerPe } from './pe-routes.js';
+import { refreshMemory, listContents, memoryText, topics, withPerf, lastRead, addCaptures } from './deja.js';
+import { checkRepeats } from './deja-ai.js';
+import { dejaBody } from './views-deja.js';
 import { startJob, jobView, getJob, recentJobs, runningJob } from './jobs.js';
 import { dashboard, loginPage, setupPage, postPage, clientsPage, clientPage, usersPage, invitePage, accountPage, planningPage, statsPage, homePage, searchPage, lynxPage, knowledgePage, PROFILE_FIELDS, POST_STATUS, CLIENT_STATUS } from './views.js';
 
@@ -1048,6 +1051,29 @@ const getPlan = (id) => { const r = db.prepare('SELECT * FROM editorial_plans WH
 const savePlan = (plan) => db.prepare('UPDATE editorial_plans SET data = ? WHERE id = ?').run(JSON.stringify(plan.data), plan.id);
 const planGuard = (req, res, next) => { const p = getPlan(req.params.id); if (!p || !canSee(req.user, p.blog_id)) return res.status(404).send('Planning introuvable'); req.plan = p; next(); };
 
+/** Ce que l'IA doit savoir pour ne pas se répéter : contenus passés et prévus, idées écartées, médias encore inutilisés. */
+function noveltyContext(blogId, exceptPlan = null) {
+  const rows = listContents(blogId); const usedNow = new Set(); const refused = [];
+  for (const r of db.prepare('SELECT id, data FROM editorial_plans WHERE blog_id = ? ORDER BY id DESC LIMIT 6').all(blogId)) {
+    for (const p of JSON.parse(r.data).posts) {
+      if (p.statut === 'ecarte') refused.push(`${p.titre}${p.sujet ? ` (${p.sujet})` : ''}`);
+      else if (p.media_asset && (r.id === exceptPlan || ['garde', 'envoye'].includes(p.statut))) usedNow.add(p.media_asset);
+    }
+  }
+  const library = clientAssets(blogId).filter((a) => !a.used && a.description && !usedNow.has(a.id)).slice(0, 60);
+  return { rows, memory: memoryText(rows), refused: refused.slice(0, 40), library };
+}
+/** Note sur chaque post ce qui s'en rapproche dans l'historique (affiché à la CM). */
+async function markRepeats(brand, posts, ctx) {
+  const found = await checkRepeats({ brand, posts, rows: ctx.rows, memory: ctx.memory });
+  const byId = new Map(ctx.rows.map((r) => [r.id, r]));
+  for (const p of posts) {
+    const c = found.get(p.id); if (!c) { delete p.deja; continue; }
+    const r = byId.get(c.id);
+    p.deja = { verdict: c.verdict, raison: c.raison, ...(r ? { date: r.date, texte: String(r.text || r.sujet || '').slice(0, 140), url: r.url, thumb: r.thumb, reseaux: r.networks, prevu: r.statut !== 'publie' && r.statut !== 'capture' } : {}) };
+  }
+}
+
 app.get('/editorial', auth, (req, res) => {
   const brands = visibleBrands(req.user); const ids = brands.map((b) => b.blog_id);
   const plans = ids.length ? db.prepare(`SELECT e.*, b.label AS brand_label, u.name AS author FROM editorial_plans e JOIN brands b ON b.blog_id = e.blog_id LEFT JOIN users u ON u.id = e.created_by
@@ -1066,15 +1092,36 @@ app.post('/editorial', auth, (req, res) => {
   const networks = nets.length ? nets : brandNets(brand);
   const brief = String(req.body.brief || '').slice(0, 1500); const uid = req.user.id;
   const id = startJob({ kind: 'editorial', label: `Planning éditorial ${month} · ${brand.label}`, blogId, userId: uid,
-    steps: ['Contexte client (fiche, historique 12 mois, retours)', 'Temps forts du mois', 'Rédaction du planning'] }, async (job) => {
+    steps: ['Contexte client (fiche, historique 12 mois, retours)', 'Relevé des posts déjà publiés et prévus', 'Lecture des sujets et des visuels', 'Temps forts du mois', 'Rédaction du planning', 'Contrôle des redites'] }, async (job) => {
     job.start(0);
     const insight = latestInsight(blogId)?.data || null;
     const learnings = activeLearnings(blogId).slice(0, 30).concat(activeLearnings(AGENCY).slice(0, 10));
     const feedback = db.prepare("SELECT verdict, comment FROM feedback WHERE blog_id = ? AND is_client = 1 AND comment <> '' ORDER BY created_at DESC LIMIT 15").all(blogId);
     const existing = db.prepare('SELECT publication_date, networks, text FROM posts WHERE blog_id = ? AND substr(publication_date,1,7) = ? ORDER BY publication_date').all(blogId, month);
     job.done(0, `${insight ? 'historique analysé' : 'pas d’historique'} · ${learnings.length} apprentissage(s) · ${existing.length} post(s) déjà prévus`);
-    const keys = { temps_forts: 1, redaction: 2 };
-    const data = await generateEditorial({ brand, profile: fullProfile(blogId), insight, learnings, feedback, existing, month, perWeek, networks, brief, step: (k, st, d) => job.set(keys[k], st, d) });
+    const keys = { sources: 1, lecture: 2, temps_forts: 3, redaction: 4 }; const step = (k, st, d) => job.set(keys[k], st, d);
+    await refreshMemory(brand, { step });
+    const ctx = noveltyContext(blogId); const profile = fullProfile(blogId);
+    const data = await generateEditorial({ brand, profile, insight, learnings, feedback, existing, ...ctx, month, perWeek, networks, brief, step });
+    job.start(5);
+    let redone = 0;
+    if (!ctx.rows.length) job.skip(5, 'aucun contenu passé à comparer');
+    else {
+      try {
+        await markRepeats(brand, data.posts, ctx);
+        const again = data.posts.filter((p) => p.deja?.verdict === 'redite').slice(0, 8);
+        for (const p of again) {
+          job.start(5, `${redone}/${again.length} redite(s) remplacée(s)`);
+          const taken = new Set(data.posts.map((x) => x.media_asset).filter((x) => x && x !== p.media_asset));
+          Object.assign(p, { media: [], media_asset: null, media_thumb: null }, await regenerateItem({ brand, profile, plan: data, item: p, memory: ctx.memory, library: ctx.library.filter((a) => !taken.has(a.id)),
+            instruction: `Ce post répète un contenu déjà fait (${p.deja.date || 'date inconnue'} : « ${p.deja.texte} »). Propose un autre sujet, jamais traité, pour ce créneau : même date, même réseau.` }), { date: p.date, heure: p.heure, reseau: p.reseau });
+          redone++;
+        }
+        if (redone) await markRepeats(brand, again, ctx);
+        job.done(5, `${ctx.rows.length} contenus comparés · ${redone} redite(s) remplacée(s)`);
+      } catch (e) { job.fail(5, e.message.slice(0, 140)); }
+    }
+    data.memoire = { n: ctx.rows.length, remplaces: redone, at: now() };
     const pid = db.prepare('INSERT INTO editorial_plans (blog_id, month, brief, data, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(blogId, month, brief, JSON.stringify(data), now(), uid).lastInsertRowid;
     return { message: `${data.posts.length} posts proposés.`, redirect: `/editorial/${pid}` };
   });
@@ -1132,6 +1179,7 @@ app.post('/editorial/:id/items/:item', auth, planGuard, async (req, res) => {
     if (/^\d{2}:\d{2}$/.test(b.heure || '')) item.heure = b.heure;
     if (b.reseau) item.reseau = String(b.reseau).trim().toLowerCase().slice(0, 30);
     if (b.texte != null) item.texte = String(b.texte).slice(0, 5000);
+    if (b.sans_media === '1') Object.assign(item, { media: [], media_asset: null, media_thumb: null });
     if (b.brief_visuel != null) item.brief_visuel = String(b.brief_visuel).slice(0, 2000);
   }
   if (b.action === 'appliquer' && item.statut !== 'envoye') { item.texte = applyFixes(item.texte, item.verif?.fautes); item.verif = { ...item.verif, ok: true, fautes: [] }; }
@@ -1143,8 +1191,11 @@ app.post('/editorial/:id/items/:item', auth, planGuard, async (req, res) => {
     const jid = startJob({ kind: 'editorial_item', label: `Idée « ${item.titre} » retravaillée`, blogId: plan.blog_id, postId: `plan-${plan.id}`, userId: req.user.id, steps: ['Réécriture par l’IA'] }, async (job) => {
       job.start(0);
       const fresh = getPlan(plan.id); const idx = fresh.data.posts.findIndex((p) => p.id === item.id);
-      const next = await regenerateItem({ brand: getBrand(plan.blog_id), profile: fullProfile(plan.blog_id), plan: fresh.data, item: fresh.data.posts[idx], instruction });
-      fresh.data.posts[idx] = next; savePlan(fresh); job.done(0);
+      const brand = getBrand(plan.blog_id); const cur = fresh.data.posts[idx];
+      const ctx = noveltyContext(plan.blog_id, plan.id); const own = cur.media_asset && clientAssets(plan.blog_id).find((a) => a.id === cur.media_asset);
+      const next = await regenerateItem({ brand, profile: fullProfile(plan.blog_id), plan: fresh.data, item: cur, instruction, memory: ctx.memory, library: own ? [own, ...ctx.library] : ctx.library });
+      await markRepeats(brand, [next], ctx).catch((e) => console.error('redites', e.message));
+      const latest = getPlan(plan.id); latest.data.posts[latest.data.posts.findIndex((p) => p.id === item.id)] = next; savePlan(latest); job.done(0);
       return { redirect: `/editorial/${plan.id}#idee-${item.id}` };
     });
     return res.redirect(`/editorial/${plan.id}?job=${jid}#idee-${item.id}`);
@@ -1170,6 +1221,7 @@ app.post('/editorial/:id/envoyer', auth, planGuard, (req, res) => {
         const out = await createDraftPost(plan.blog_id, { dateTime: `${cur.date}T${cur.heure}:00`, timezone: brand.timezone, network: cur.reseau,
           text: cur.texte, media: (cur.media || []).map((m) => (m.startsWith('/') ? APP_URL + m : m)) });
         Object.assign(cur, { statut: 'envoye', metricool_id: String(out?.id ?? out?.uuid ?? 'ok'), sent_at: now(), sent_by: uid, error: null });
+        if (cur.media_asset) db.prepare('UPDATE media_assets SET used = 1 WHERE id = ?').run(cur.media_asset);
         ok++; job.done(i, out?.demo ? 'mode démo : rien envoyé' : 'brouillon créé');
       } catch (e) { cur.error = e.message.slice(0, 300); job.fail(i, e.message.slice(0, 140)); }
       savePlan(fresh);
@@ -1200,8 +1252,8 @@ function clientMemo(blogId) {
   const ins = latestInsight(blogId)?.data;
   if (ins) {
     if (ins.synthese) parts.push(`Synthèse de l'historique : ${ins.synthese}`);
-    if (ins.aime?.length) parts.push(`Le client aime : ${ins.aime.slice(0, 8).join(' ; ')}`);
-    if (ins.aime_pas?.length) parts.push(`Le client n'aime pas : ${ins.aime_pas.slice(0, 8).join(' ; ')}`);
+    if (ins.aime?.length) parts.push(`Le client aime : ${ins.aime.slice(0, 8).map((x) => x.point || x).join(' ; ')}`);
+    if (ins.aime_pas?.length) parts.push(`Le client n'aime pas : ${ins.aime_pas.slice(0, 8).map((x) => x.point || x).join(' ; ')}`);
   }
   const learned = activeLearnings(blogId).slice(0, 20);
   if (learned.length) parts.push(`Journal d'apprentissage :\n${learned.map((l) => `- [${l.kind}] ${l.text}`).join('\n')}`);
@@ -1250,6 +1302,10 @@ app.get('/clients/:blogId', auth, clientGuard, async (req, res, next) => {
     const { tiles, fetchedAt } = feedTiles(brand);
     return renderClient(req, res, { extraBody: feedBody({ brand, tiles, fetchedAt, review: latestFeedReview(brand.blog_id), running: running('feed_review'), hasInstagram }) });
   }
+  if (tab === 'deja') {
+    const rows = withPerf(listContents(brand.blog_id));
+    return renderClient(req, res, { extraBody: dejaBody({ brand, rows, topics: topics(rows), read: lastRead(brand.blog_id), running: running('deja') }), jobs: recentJobs({ blogIds: [brand.blog_id], kinds: ['deja', 'deja_captures'] }).filter((j) => j.blog_id === brand.blog_id) });
+  }
   if (tab === 'medias') return renderClient(req, res, { extraBody: mediaBody({ brand, assets: clientAssets(brand.blog_id), falReady: !!FAL_KEY }), jobs: recentJobs({ blogIds: [brand.blog_id], kinds: ['media', 'studio'] }).filter((j) => j.blog_id === brand.blog_id) });
   if (tab === 'commentaires') {
     const list = listComments([brand.blog_id]);
@@ -1274,6 +1330,28 @@ app.post('/clients/:blogId/strategy', auth, clientGuard, (req, res) => {
     return { redirect: `/clients/${encodeURIComponent(blogId)}?tab=strategie` };
   });
   res.redirect(`${back(req, 'strategie')}&job=${id}`);
+});
+
+// ---------- Déjà publié : mémoire des sujets et des visuels ----------
+app.post('/clients/:blogId/deja', auth, clientGuard, (req, res) => {
+  const blogId = req.params.blogId; const brand = getBrand(blogId);
+  const id = runningJob('deja', blogId)?.id || startJob({ kind: 'deja', label: `Déjà publié · ${brand.label}`, blogId, userId: req.user.id, steps: ['Relevé des posts publiés et prévus', 'Lecture des sujets et des visuels'] }, async (job) => {
+    const keys = { sources: 0, lecture: 1 };
+    await refreshMemory(brand, { force: true, step: (k, st, d) => job.set(keys[k], st, d) });
+    return { redirect: `/clients/${encodeURIComponent(blogId)}?tab=deja` };
+  });
+  res.redirect(`${back(req, 'deja')}&job=${id}`);
+});
+app.post('/clients/:blogId/deja/captures', auth, clientGuard, (req, res, next) => upload.array('files', 10)(req, res, next), (req, res) => {
+  const blogId = req.params.blogId; const brand = getBrand(blogId); const files = (req.files || []).map((f) => f.path);
+  const network = ['instagram', 'facebook', 'tiktok', 'linkedin'].includes(req.body.network) ? req.body.network : 'instagram';
+  if (!files.length) { flash(req, 'Choisissez au moins une capture.'); return res.redirect(back(req, 'deja')); }
+  const id = startJob({ kind: 'deja_captures', label: `Captures ${network} · ${brand.label}`, blogId, userId: req.user.id, steps: [`Lecture de ${files.length} capture(s)`] }, async (job) => {
+    job.start(0);
+    try { const n = await addCaptures(brand, network, files); job.done(0, `${n} contenu(s) ajouté(s)`); return { message: `${n} contenu(s) ajouté(s).`, redirect: `/clients/${encodeURIComponent(blogId)}?tab=deja` }; }
+    finally { for (const f of files) fs.rm(f, { force: true }, () => {}); }
+  });
+  res.redirect(`${back(req, 'deja')}&job=${id}`);
 });
 
 // ---------- Benchmark concurrents ----------
@@ -1477,6 +1555,7 @@ CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY, blog_id TEXT NOT NU
   categorie TEXT, priorite TEXT, reponse TEXT, status TEXT NOT NULL DEFAULT 'nouveau', fetched_at TEXT NOT NULL, updated_at TEXT, updated_by INTEGER);
 CREATE INDEX IF NOT EXISTS comments_blog ON comments(blog_id, status);
 `);
+if (!db.prepare("SELECT 1 FROM pragma_table_info('media_assets') WHERE name = 'hash'").get()) db.exec('ALTER TABLE media_assets ADD COLUMN hash TEXT'); // empreinte visuelle, voir deja.js
 const TMP_UP = path.join(MEDIA_DIR, 'tmp'); fs.mkdirSync(TMP_UP, { recursive: true });
 const upload = multer({ dest: TMP_UP, limits: { fileSize: 500 * 1024 * 1024, files: 50 } });
 const assetRow = (a) => (a ? { ...a, tags: JSON.parse(a.tags || '[]'), reseaux: JSON.parse(a.reseaux || '[]'), idees: JSON.parse(a.idees || '[]') } : null);

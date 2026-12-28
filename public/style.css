@@ -645,3 +645,16 @@ button.pg-thumb:hover{border-color:var(--rouge)}.pg-lib button.on{border-color:v
 .ech-links label{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:10px}
 .ech-over summary{cursor:pointer;font-weight:600;display:flex;align-items:center;gap:8px}.ech-over input[type=number]{width:72px}.ech-over td form{margin:0}
 .ech-log{list-style:none;margin:0;padding:0}.ech-log li{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--line)}.ech-log li:first-child{border-top:0}.ech-log small{display:block}.ech-log form{margin:0}
+
+/* ---------- Déjà publié : sujets et visuels passés ---------- */
+.deja{display:flex;gap:10px;align-items:flex-start;margin:0 0 10px}
+.deja img{width:52px;height:52px;object-fit:cover;border-radius:8px;flex:none}
+.deja p{margin:0}
+.idea-form .deja label.check{display:inline-flex;flex-direction:row;margin:0 0 0 6px}
+.deja-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px}
+.deja-grid>*{display:flex;flex-direction:column;gap:6px;color:inherit;text-decoration:none;min-width:0}
+.deja-grid img,.deja-none{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;background:var(--gris-bg)}
+.deja-none{display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--gris)}
+.deja-grid small{font-size:12px;line-height:1.4}
+.deja-head{flex-wrap:wrap}.deja-head .row-gap{flex-wrap:wrap}
+.idea .form-row label,.idea .form-row input{min-width:0;width:100%}
