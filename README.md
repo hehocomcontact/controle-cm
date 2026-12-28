@@ -39,6 +39,11 @@ npm start                   # http://localhost:3000
 - **Contestations** : la CM peut contester un verdict ; à revoir chaque mois pour ajuster fiches et consignes.
 - **Planning éditorial IA** (`/editorial`) : calendrier d'un mois par client (fiche + historique + temps forts),
   idées envoyées dans Metricool en **brouillon** (`POST /v2/scheduler/posts`, `draft: true`) sur clic d'une CM.
+- **Déjà publié** (onglet client, `src/deja.js`) : mémoire des 12 derniers mois lue avant chaque planning IA. Sources : posts
+  publiés sur les réseaux connectés à Metricool, planificateur Metricool, planning Google Sheets relié, captures d'écran
+  pour un nouveau client. L'IA note sujet, angle et visuel de chaque contenu (une seule fois), le planning évite les
+  redites, remplace celles qui restent et affiche pour chaque idée le contenu passé le plus proche. Les photos de la
+  médiathèque déjà publiées sont reconnues par empreinte visuelle (ffmpeg) et ne sont pas reproposées.
 - **Studio** (`/studio`) et **médiathèque** (onglet client) : dépôt photos/vidéos ou import par lien, description IA,
   propositions de posts par réseau avec aperçu, retouche (fal.ai edit), création d'image (`fal-ai/flux-2-pro`)
   ou de vidéo (`fal-ai/kling-video/v3/pro/image-to-video`), envoi en brouillon. Fichiers dans `data/media/lib`

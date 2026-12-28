@@ -99,7 +99,7 @@ export function alertsPanel(alerts) {
 // ---------------------------------------------------------------------------
 export function editorialListPage({ user, brands, plans, months, jobs, flash, preset = {} }) {
   const allNets = [...new Set(brands.flatMap((b) => JSON.parse(b.networks || '[]')))].sort();
-  return layout('Planning éditorial IA', user, `${pageHead('Planning éditorial IA', 'L’IA propose le calendrier du mois à partir de la fiche, de 12 mois d’historique et des temps forts. Vous ajustez, puis vous envoyez en brouillons dans Metricool.')}
+  return layout('Planning éditorial IA', user, `${pageHead('Planning éditorial IA', 'L’IA relit ce que le client a déjà publié (Metricool, Instagram, Facebook, TikTok, planning Google), puis propose un mois sans redite. Vous ajustez, puis vous envoyez en brouillons dans Metricool.')}
 ${jobsPanel(jobs)}
 <form method="post" action="/editorial" class="panel ed-form" data-busy="Lancement…">
 <div class="panel-head"><h2>${icon('sparkles')}Nouveau planning</h2></div>
@@ -131,6 +131,7 @@ export function editorialPage({ user, plan, brand, jobs, flash }) {
 ${pageHead(`${esc(brand.label)} · ${monthLabel(plan.month)}`, `${d.posts.length} posts proposés · ${counts.garde} retenus · ${counts.envoye} dans Metricool`,
   `<form method="post" action="/editorial/${plan.id}/verifier" data-busy="Vérification…"><button class="btn">${icon('check')}Vérifier les textes</button></form><a class="btn" href="/programmation?brand=${encodeURIComponent(plan.blog_id)}">${icon('send')}Programmer avec les visuels</a><a class="btn" href="/editorial/${plan.id}/tournage">${icon('image')}Brief de tournage</a><a class="btn ghost" href="/editorial/${plan.id}/export.md">${icon('download')}Export</a>`)}
 ${jobsPanel(jobs)}
+${memoryLine(plan, d)}
 <div class="grid main-side">
 <section class="panel"><div class="panel-head"><h2>${icon('target')}Stratégie du mois</h2></div><p class="lead">${esc(d.strategie)}</p>
 <div class="pillars">${d.piliers.map((p) => `<div class="pillar"><div class="pillar-top"><b>${esc(p.nom)}</b><span>${p.part} %</span></div><div class="progress sm"><span class="high" style="width:${Math.min(100, p.part)}%"></span></div><small>${esc(p.pourquoi)}</small></div>`).join('')}</div></section>
@@ -144,8 +145,24 @@ ${mixPanel(d.posts)}
 <form id="send-form" method="post" action="/editorial/${plan.id}/envoyer" onsubmit="return confirm('Créer les posts cochés en BROUILLON dans Metricool ? Rien ne sera publié.')"></form>
 <section class="panel"><div class="panel-head"><h2>Les idées, une par une</h2>
 <div class="btn-group"><button class="btn primary" form="send-form" ${sendable ? '' : 'disabled'}>${icon('send')}Envoyer la sélection en brouillons dans Metricool</button></div></div>
-<p class="muted small">Cochez les idées à envoyer. Elles arrivent dans Metricool en <b>brouillon</b>, sans visuel : la CM ajoute le visuel (brief fourni) puis lance le circuit de validation client comme d’habitude.</p>
+<p class="muted small">Cochez les idées à envoyer. Elles arrivent dans Metricool en <b>brouillon</b>, avec le visuel de la médiathèque quand il y en a un. Sinon la CM ajoute le visuel (brief fourni), puis lance le circuit de validation client comme d’habitude.</p>
 <div class="ideas">${d.posts.map((p) => ideaCard(plan, p)).join('')}</div></section>`, flash, 'editorial');
+}
+
+const DEJA = { nouveau: ['Jamais traité', 'vert'], angle: ['Nouvel angle', 'bleu'], redite: ['Déjà fait', 'rouge'] };
+/** Résumé de la comparaison avec les contenus passés, en tête du planning. */
+function memoryLine(plan, d) {
+  if (!d.memoire) return '';
+  const link = `/clients/${encodeURIComponent(plan.blog_id)}?tab=deja`;
+  if (!d.memoire.n) return `<div class="alert warn">${icon('alert')}<span>Aucun contenu passé retrouvé pour ce client : rien n’a pu être comparé. <a href="${link}">Ajouter des captures de ses comptes</a>, puis relancer.</span></div>`;
+  const n = (v) => d.posts.filter((p) => p.deja?.verdict === v).length;
+  return `<div class="hint">${icon('recycle')}<span>Comparé à <a href="${link}">${d.memoire.n} contenus déjà publiés ou prévus</a> : ${n('nouveau')} sujet(s) jamais traité(s), ${n('angle')} nouvel(s) angle(s), ${n('redite')} redite(s) à revoir${d.memoire.remplaces ? `. ${d.memoire.remplaces} redite(s) déjà remplacée(s) par l’IA` : ''}.</span></div>`;
+}
+function dejaLine(x) {
+  if (!x || (x.verdict === 'nouveau' && !x.date)) return '';
+  const when = x.date ? `${x.prevu ? 'prévu le' : 'publié le'} ${x.date.slice(8, 10)}/${x.date.slice(5, 7)}/${x.date.slice(0, 4)}` : 'publié (date inconnue)';
+  const ref = `${when} : « ${esc(x.texte)} »`;
+  return `<div class="deja">${x.thumb ? `<img src="${esc(x.thumb)}" alt="" loading="lazy">` : ''}<p class="small">${x.raison ? `${esc(x.raison)} ` : ''}<span class="muted">Le plus proche, ${/^https?:/.test(x.url || '') ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${ref}</a>` : ref}</span></p></div>`;
 }
 
 function ideaCard(plan, p) {
@@ -153,15 +170,17 @@ function ideaCard(plan, p) {
   const base = `/editorial/${plan.id}/items/${p.id}`;
   return `<article class="idea st-${p.statut}" id="idee-${p.id}">
 <div class="idea-head">${p.statut !== 'envoye' && p.statut !== 'ecarte' ? `<input type="checkbox" name="ids" value="${p.id}" form="send-form" ${p.statut === 'garde' ? 'checked' : ''}>` : ''}
-<span class="date-chip">${esc(p.date.slice(8, 10))}/${esc(p.date.slice(5, 7))} · ${esc(p.heure)}</span>${NET(p.reseau)}<span class="chip">${esc(p.format)}</span><span class="chip violet">${esc(OBJ[p.objectif] || p.objectif)}</span><span class="chip">${esc(p.pilier)}</span>${MIX[p.type_contenu] ? `<span class="chip"><i class="dot" style="background:${MIX[p.type_contenu][1]}"></i>${MIX[p.type_contenu][0]}</span>` : ''}
+<span class="date-chip">${esc(p.date.slice(8, 10))}/${esc(p.date.slice(5, 7))} · ${esc(p.heure)}</span>${NET(p.reseau)}<span class="chip">${esc(p.format)}</span><span class="chip violet">${esc(OBJ[p.objectif] || p.objectif)}</span><span class="chip">${esc(p.pilier)}</span>${MIX[p.type_contenu] ? `<span class="chip"><i class="dot" style="background:${MIX[p.type_contenu][1]}"></i>${MIX[p.type_contenu][0]}</span>` : ''}${p.deja ? `<span class="chip ${DEJA[p.deja.verdict][1]}">${DEJA[p.deja.verdict][0]}</span>` : ''}
 <span class="badge ${c}"><i></i>${l}</span></div>
 <h3>${esc(p.titre)}</h3>
+${dejaLine(p.deja)}
 <form method="post" action="${base}" class="idea-form">
 <div class="form-row"><label><span class="lbl">Date</span><input type="date" name="date" value="${esc(p.date)}"></label><label><span class="lbl">Heure</span><input type="time" name="heure" value="${esc(p.heure)}"></label>
 <label><span class="lbl">Réseau</span><input name="reseau" value="${esc(p.reseau)}"></label></div>
 <label><span class="lbl">Texte</span><textarea name="texte" rows="5">${esc(p.texte)}</textarea></label>
 ${verifBox(p.verif, p.statut !== 'envoye' ? `<button class="btn sm primary" name="action" value="appliquer">${icon('check')}Appliquer les corrections</button>` : '')}
 <label><span class="lbl">Brief visuel</span><textarea name="brief_visuel" rows="2">${esc(p.brief_visuel)}</textarea></label>
+${p.media?.length ? `<div class="deja">${p.media_thumb ? `<img src="${esc(p.media_thumb)}" alt="" loading="lazy">` : ''}<p class="small">Visuel de la médiathèque, jamais utilisé.${p.statut !== 'envoye' ? ' <label class="check"><input type="checkbox" name="sans_media" value="1">Le retirer</label>' : ''}</p></div>` : ''}
 <p class="small muted">${icon('sparkles')}${esc(p.pourquoi)}</p>
 ${p.metricool_id ? `<p class="small">Créé dans Metricool (brouillon) ${when(p.sent_at)}.</p>` : ''}
 ${p.error ? `<div class="alert warn">${icon('alert')}${esc(p.error)}</div>` : ''}

@@ -30,7 +30,7 @@ const PLAN_SCHEMA = {
     temps_forts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['date', 'evenement', 'idee'],
       properties: { date: { type: 'string', description: 'YYYY-MM-DD' }, evenement: { type: 'string' }, idee: { type: 'string' } } } },
     posts: { type: 'array', items: { type: 'object', additionalProperties: false,
-      required: ['date', 'heure', 'reseau', 'format', 'pilier', 'objectif', 'type_contenu', 'titre', 'texte', 'brief_visuel', 'pourquoi'],
+      required: ['date', 'heure', 'reseau', 'format', 'pilier', 'objectif', 'type_contenu', 'sujet', 'titre', 'texte', 'brief_visuel', 'media', 'pourquoi'],
       properties: {
         date: { type: 'string', description: 'YYYY-MM-DD, dans le mois demandé' },
         heure: { type: 'string', description: 'HH:MM, créneau qui marche le mieux pour ce réseau et ce client' },
@@ -39,9 +39,11 @@ const PLAN_SCHEMA = {
         pilier: { type: 'string' },
         objectif: { type: 'string', enum: OBJECTIFS },
         type_contenu: { type: 'string', enum: TYPES_CONTENU, description: 'promo (offre, produit, prix), coulisses (équipe, fabrication), preuve_sociale (avis, clients, chiffres), engagement (question, jeu, sondage), information (actualité, conseil), inspiration (ambiance, lifestyle)' },
+        sujet: { type: 'string', description: 'De quoi parle le post, en 2 à 6 mots ; reprends le nom exact si le sujet est déjà dans la liste des contenus publiés' },
         titre: { type: 'string', description: 'Idée en 6 mots max' },
         texte: { type: 'string', description: 'Légende prête à publier, au ton du client, avec emojis et hashtags si le client en utilise' },
         brief_visuel: { type: 'string', description: 'Ce que le visuel doit montrer : sujet, cadrage, lumière, texte incrusté éventuel, à éviter' },
+        media: { type: 'integer', description: 'Numéro du média de la médiathèque qui convient vraiment à ce post, 0 si aucun' },
         pourquoi: { type: 'string', description: "Pourquoi ce post, en s'appuyant sur l'historique ou un temps fort" },
       } } },
     idees_bonus: { type: 'array', items: { type: 'string' }, description: 'Idées en réserve (tendances, formats viraux adaptés à la marque).' },
@@ -55,11 +57,20 @@ Principes :
 - Mix de contenus équilibré : au plus 30 % de promo, au moins un post coulisses et un post preuve sociale dans le mois, de l'engagement chaque semaine.
 - Tu exploites les temps forts du mois (fêtes, saisons, événements du secteur ou de la ville) quand ils servent la marque.
 - Chaque légende est prête à publier, au ton du client (tutoiement/vouvoiement, emojis, hashtags comme dans la fiche), sans faute, avec un appel à l'action quand c'est pertinent. Rien d'inventé sur les offres ou les prix : si une info manque, écris [à compléter].
+- Tu connais les contenus déjà publiés ou prévus. Va d'abord vers des sujets jamais traités. Un sujet connu ne revient que s'il a bien marché ou s'il est attendu (fête, événement annuel), avec un message et une mise en scène vraiment différents. Un visuel décrit dans la liste ne resert pas : le brief visuel propose une autre image.
+- Un média de la médiathèque ne sert qu'une fois dans le mois (sauf même post adapté à plusieurs réseaux).
 - Tu ne programmes rien sur des dates où un post existe déjà pour le même réseau, sauf si le rythme le demande.
 Écris en français.`;
 
+const libraryText = (library) => library.map((a) => `- n° ${a.id} (${a.kind === 'video' ? 'vidéo' : 'photo'}) : ${a.description}`).join('\n') || '(aucun)';
+/** Remplace le numéro de média choisi par l'IA par le fichier de la médiathèque. */
+function withMedia({ media, ...post }, library) {
+  const a = library.find((x) => x.id === media);
+  return { ...post, media: a ? [a.url] : [], media_asset: a?.id || null, media_thumb: a ? a.thumb || (a.kind === 'video' ? null : a.url) : null };
+}
+
 /** Génère un planning. step(key, state, detail) : contexte, temps_forts, redaction. */
-export async function generateEditorial({ brand, profile, insight, learnings, feedback, existing, month, perWeek, networks, brief, step }) {
+export async function generateEditorial({ brand, profile, insight, learnings, feedback, existing, memory = '', refused = [], library = [], month, perWeek, networks, brief, step }) {
   if (AI_DEMO) return demoPlan({ month, networks, perWeek, step });
   const [y, m] = month.split('-').map(Number);
   const monthLabel = new Date(y, m - 1, 1).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
@@ -104,6 +115,15 @@ ${feedback.map((f) => `- ${f.verdict || ''} : ${f.comment || ''}`).join('\n') ||
 POSTS DÉJÀ PROGRAMMÉS CE MOIS-CI :
 ${existing.map((p) => `- ${p.publication_date?.slice(0, 16)} ${p.networks} : ${String(p.text || '').slice(0, 120)}`).join('\n') || '(aucun)'}
 
+CONTENUS DÉJÀ PUBLIÉS OU PRÉVUS (12 mois, du plus récent au plus ancien) :
+${memory || '(aucun historique : client nouveau ou comptes pas encore connectés ; appuie-toi sur la fiche et pose les sujets fondateurs de la marque)'}
+
+IDÉES DÉJÀ ÉCARTÉES PAR LA CM (ne pas les reproposer) :
+${refused.map((t) => `- ${t}`).join('\n') || '(aucune)'}
+
+MÉDIATHÈQUE, MÉDIAS JAMAIS UTILISÉS :
+${libraryText(library)}
+
 TEMPS FORTS TROUVÉS :
 ${events || '(non disponibles, utilise le calendrier français)'}` }],
   }, true);
@@ -111,7 +131,7 @@ ${events || '(non disponibles, utilise le calendrier français)'}` }],
   if (!r.parsed_output) throw new Error("Planning de l'IA illisible, relancez.");
   const plan = r.parsed_output;
   plan.posts = plan.posts.filter((p) => p.date?.startsWith(month)).sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure))
-    .map((p, i) => ({ ...p, id: i + 1, statut: 'propose' }));
+    .map((p, i) => ({ ...withMedia(p, library), id: i + 1, statut: 'propose' }));
   step('redaction', 'done', `${plan.posts.length} post(s) proposés`);
   return plan;
 }
@@ -128,7 +148,7 @@ async function demoPlan({ month, networks, perWeek, step }) {
     const [titre, pilier, format, objectif] = ideas[i % ideas.length];
     const d = Math.min(days, 1 + Math.round(i * days / n));
     return { id: i + 1, statut: 'propose', date: `${month}-${String(d).padStart(2, '0')}`, heure: i % 2 ? '18:30' : '11:45', reseau: networks[i % networks.length],
-      format, pilier, objectif, type_contenu: ['promo', 'coulisses', 'engagement', 'preuve_sociale', 'inspiration'][i % 5], titre, texte: `${titre} ✨ Un exemple de légende générée en mode démo. Dites-nous en commentaire ce que vous en pensez ! #demo`,
+      format, pilier, objectif, sujet: titre, type_contenu: ['promo', 'coulisses', 'engagement', 'preuve_sociale', 'inspiration'][i % 5], titre, texte: `${titre} ✨ Un exemple de légende générée en mode démo. Dites-nous en commentaire ce que vous en pensez ! #demo`,
       brief_visuel: 'Photo lumineuse, lumière naturelle, sujet centré, pas de texte incrusté.', pourquoi: 'Mode démo : pilier qui marche dans l’historique.' };
   });
   step('redaction', 'done', `${posts.length} post(s) proposés`);
@@ -138,8 +158,9 @@ async function demoPlan({ month, networks, perWeek, step }) {
 
 /** Régénère une seule idée du planning à partir d'une consigne. */
 const ONE_SCHEMA = { type: 'object', additionalProperties: false, required: PLAN_SCHEMA.properties.posts.items.required, properties: PLAN_SCHEMA.properties.posts.items.properties };
-export async function regenerateItem({ brand, profile, plan, item, instruction }) {
-  if (AI_DEMO) { await sleep(800); return { ...item, texte: `${item.texte}\n(Version retravaillée en mode démo : ${instruction || 'sans consigne'})` }; }
+export async function regenerateItem({ brand, profile, plan, item, instruction, memory = '', library = [] }) {
+  const { deja, verif, media, media_asset, media_thumb, ...idea } = item;
+  if (AI_DEMO) { await sleep(800); return { ...item, verif: undefined, texte: `${item.texte}\n(Version retravaillée en mode démo : ${instruction || 'sans consigne'})` }; }
   const r = await call({
     model: MODEL, max_tokens: 8000, system: SYSTEM,
     output_config: { effort: 'medium', format: betaJSONSchemaOutputFormat(ONE_SCHEMA) },
@@ -148,13 +169,19 @@ FICHE : ${JSON.stringify(profile).slice(0, 6000)}
 STRATÉGIE DU MOIS : ${plan.strategie}
 AUTRES POSTS DU PLANNING : ${plan.posts.filter((p) => p.id !== item.id).map((p) => `${p.date} ${p.reseau} ${p.titre}`).join(' ; ').slice(0, 4000)}
 
-POST À RETRAVAILLER : ${JSON.stringify(item)}
+CONTENUS DÉJÀ PUBLIÉS OU PRÉVUS (à ne pas répéter) :
+${memory || '(aucun)'}
+
+MÉDIATHÈQUE, MÉDIAS JAMAIS UTILISÉS :
+${libraryText(library)}
+
+POST À RETRAVAILLER : ${JSON.stringify({ ...idea, media: media_asset || 0 })}
 CONSIGNE DE LA CM : ${instruction || 'propose une meilleure idée pour ce créneau'}
 
 Rends le post retravaillé (même date sauf si la consigne dit autre chose).` }],
   }, true);
   check(r);
-  return { ...r.parsed_output, id: item.id, statut: 'propose' };
+  return { ...withMedia(r.parsed_output, library), id: item.id, statut: 'propose' };
 }
 
 // ---------------------------------------------------------------------------
